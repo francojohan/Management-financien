@@ -719,6 +719,44 @@ export default function FirebaseFinanceProvider({
   };
 
   // --- SAVINGS PRODUCTS & RETURNS ---
+  const sanitizeInvestmentFields = (input: {
+    productType?: unknown;
+    ticker?: unknown;
+    shares?: unknown;
+    lastPrice?: unknown;
+    priceCurrency?: unknown;
+    lastPriceUpdatedAt?: unknown;
+  }) => {
+    if (input.productType !== 'belegging') {
+      return {
+        ticker: '',
+        shares: 0,
+        lastPrice: 0,
+        priceCurrency: '',
+        lastPriceUpdatedAt: '',
+      };
+    }
+    const rawTicker = typeof input.ticker === 'string' ? input.ticker.trim().toUpperCase().slice(0, FIELD_LIMITS.ticker) : '';
+    const ticker = /^[A-Za-z0-9.^=-]{1,20}$/.test(rawTicker) ? rawTicker : '';
+    const rawShares = Number(input.shares);
+    const shares = Number.isFinite(rawShares) && rawShares > 0
+      ? Math.min(100000000, Math.round(rawShares * 1_000_000) / 1_000_000)
+      : 0;
+    const rawLastPrice = Number(input.lastPrice);
+    const lastPrice = Number.isFinite(rawLastPrice) && rawLastPrice > 0
+      ? Math.min(100000000, Math.round(rawLastPrice * 10_000) / 10_000)
+      : 0;
+    const priceCurrency =
+      typeof input.priceCurrency === 'string'
+        ? sanitizeString(input.priceCurrency.toUpperCase(), 10)
+        : '';
+    const lastPriceUpdatedAt =
+      typeof input.lastPriceUpdatedAt === 'string'
+        ? sanitizeString(input.lastPriceUpdatedAt, 40)
+        : '';
+    return { ticker, shares, lastPrice, priceCurrency, lastPriceUpdatedAt };
+  };
+
   const addSavingsProduct = async (input: SavingsProductInput) => {
     const currentUid = requireUid();
     await ensureUserProfile(currentUid);
@@ -734,6 +772,7 @@ export default function FirebaseFinanceProvider({
         currentBalance: Math.max(0, Number(input.currentBalance) || 0),
         startDate: sanitizeDate(input.startDate),
         notes: sanitizeString(input.notes, FIELD_LIMITS.savingsNotes),
+        ...sanitizeInvestmentFields(input),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -755,6 +794,7 @@ export default function FirebaseFinanceProvider({
         currentBalance: Math.max(0, Number(input.currentBalance) || 0),
         startDate: sanitizeDate(input.startDate),
         notes: sanitizeString(input.notes, FIELD_LIMITS.savingsNotes),
+        ...sanitizeInvestmentFields(input),
         updatedAt: serverTimestamp(),
       });
       showToast('Spaarproduct bijgewerkt.');
@@ -1335,17 +1375,26 @@ export default function FirebaseFinanceProvider({
     await writeCollection('savingsProducts', payload.savingsProducts, (p) => {
       const name = sanitizeString(String(p.name || ''), FIELD_LIMITS.name);
       if (!name) return null;
+      const productType = (p.productType as SavingsProductType) || 'spaarboekje';
       return {
         id: typeof p.id === 'string' && p.id ? p.id : makeId('sav'),
         data: {
           ownerId: currentUid,
           name,
           institution: sanitizeString(String(p.institution || ''), FIELD_LIMITS.institution),
-          productType: (p.productType as SavingsProductType) || 'spaarboekje',
+          productType,
           initialBalance: Math.max(0, Number(p.initialBalance) || 0),
           currentBalance: Math.max(0, Number(p.currentBalance) || 0),
           startDate: sanitizeDate(String(p.startDate || getTodayISO())),
           notes: sanitizeString(String(p.notes || ''), FIELD_LIMITS.savingsNotes),
+          ...sanitizeInvestmentFields({
+            productType,
+            ticker: p.ticker,
+            shares: p.shares,
+            lastPrice: p.lastPrice,
+            priceCurrency: p.priceCurrency,
+            lastPriceUpdatedAt: p.lastPriceUpdatedAt,
+          }),
           createdAt: nowTs,
           updatedAt: nowTs,
         },

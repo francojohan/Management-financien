@@ -75,6 +75,27 @@ const VALID_EXPENSE_CATEGORIES = new Set([
 ]);
 const VALID_FUEL_TYPES = new Set(['benzine', 'diesel', 'hybride', 'elektrisch', 'lpg_cng']);
 const DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+const TICKER_REGEX = /^[A-Za-z0-9.^=-]{1,20}$/;
+const CURRENCY_REGEX = /^[A-Za-z]{3,4}$/;
+
+interface MarketQuotePayload {
+  symbol: string;
+  shortName: string;
+  currency: string;
+  exchange: string;
+  price: number;
+  previousClose: number;
+  change: number;
+  changePercent: number;
+  priceEur: number;
+  fxRateToEur: number;
+  marketTime: string;
+}
+
+const QUOTE_CACHE_TTL_MS = 30_000;
+const FX_CACHE_TTL_MS = 5 * 60_000;
+const quoteCache = new Map<string, { expiresAt: number; quote: MarketQuotePayload }>();
+const fxCache = new Map<string, { expiresAt: number; rate: number }>();
 
 function makeId(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}_${crypto.randomBytes(5).toString('hex')}`;
@@ -85,10 +106,28 @@ function cleanStr(val: unknown, maxLen: number): string {
   return val.trim().slice(0, maxLen);
 }
 
+function cleanTicker(val: unknown): string {
+  if (typeof val !== 'string') return '';
+  const cleaned = val.trim().toUpperCase().slice(0, 20);
+  return TICKER_REGEX.test(cleaned) ? cleaned : '';
+}
+
 function cleanNum(val: unknown, fallback = 0, min = -100000000, max = 100000000): number {
   const n = typeof val === 'number' ? val : Number(val);
   if (!Number.isFinite(n)) return fallback;
   return Math.min(max, Math.max(min, Math.round(n * 100) / 100));
+}
+
+function cleanShares(val: unknown): number {
+  const n = typeof val === 'number' ? val : Number(val);
+  if (!Number.isFinite(n) || n < 0) return 0;
+  return Math.min(100000000, Math.round(n * 1_000_000) / 1_000_000);
+}
+
+function cleanPrice(val: unknown): number {
+  const n = typeof val === 'number' ? val : Number(val);
+  if (!Number.isFinite(n) || n < 0) return 0;
+  return Math.min(100000000, Math.round(n * 10_000) / 10_000);
 }
 
 function cleanDate(val: unknown): string {
@@ -106,6 +145,122 @@ function cleanId(val: unknown): string {
   const s = val.trim();
   if (!s || s.length > 80 || !/^[a-zA-Z0-9_-]+$/.test(s)) return '';
   return s;
+}
+
+interface YahooChartMeta {
+  symbol?: string;
+  shortName?: string;
+  longName?: string;
+  currency?: string;
+  exchangeName?: string;
+  regularMarketPrice?: number;
+  chartPreviousClose?: number;
+  previousClose?: number;
+  regularMarketTime?: number;
+}
+
+async function fetchYahooChartMeta(symbol: string): Promise<YahooChartMeta | null> {
+  if (!TICKER_REGEX.test(symbol)) return null;
+  const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?interval=1d&range=5d`;
+  const resp = await fetch(url, {
+    headers: {
+      'User-Agent': 'Mozilla/5.0 (compatible; VermogenBeheer/1.0)',
+      Accept: 'application/json',
+    },
+    signal: AbortSignal.timeout(6000),
+  });
+  if (!resp.ok) return null;
+  const json = (await resp.json()) as {
+    chart?: { result?: Array<{ meta?: YahooChartMeta }> };
+  };
+  const meta = json?.chart?.result?.[0]?.meta;
+  if (!meta || typeof meta.regularMarketPrice !== 'number' || !Number.isFinite(meta.regularMarketPrice)) {
+    return null;
+  }
+  return meta;
+}
+
+async function getFxRateToEur(currency: string): Promise<number> {
+  const upper = currency.toUpperCase();
+  if (upper === 'EUR') return 1;
+  if (!CURRENCY_REGEX.test(upper)) return 1;
+
+  const now = Date.now();
+  const cached = fxCache.get(upper);
+  if (cached && cached.expiresAt > now) {
+    return cached.rate;
+  }
+
+  try {
+    const meta = await fetchYahooChartMeta(`${upper}EUR=X`);
+    const rate = meta?.regularMarketPrice;
+    if (typeof rate === 'number' && Number.isFinite(rate) && rate > 0) {
+      fxCache.set(upper, { expiresAt: now + FX_CACHE_TTL_MS, rate });
+      return rate;
+    }
+  } catch {
+    // Fallback below
+  }
+  return cached?.rate ?? 1;
+}
+
+async function fetchMarketQuote(rawSymbol: string): Promise<MarketQuotePayload | null> {
+  const symbol = cleanTicker(rawSymbol);
+  if (!symbol) return null;
+
+  const now = Date.now();
+  const cached = quoteCache.get(symbol);
+  if (cached && cached.expiresAt > now) {
+    return cached.quote;
+  }
+
+  const meta = await fetchYahooChartMeta(symbol);
+  if (!meta || typeof meta.regularMarketPrice !== 'number') {
+    return null;
+  }
+
+  let rawCurrency = typeof meta.currency === 'string' && meta.currency ? meta.currency : 'EUR';
+  let price = meta.regularMarketPrice;
+  let previousClose =
+    typeof meta.previousClose === 'number' && Number.isFinite(meta.previousClose)
+      ? meta.previousClose
+      : typeof meta.chartPreviousClose === 'number' && Number.isFinite(meta.chartPreviousClose)
+        ? meta.chartPreviousClose
+        : price;
+
+  // Handle UK pence quotes (GBp / GBX) cleanly by converting to GBP
+  if (rawCurrency === 'GBp' || rawCurrency === 'GBX') {
+    price = price / 100;
+    previousClose = previousClose / 100;
+    rawCurrency = 'GBP';
+  }
+
+  const currency = rawCurrency.toUpperCase().slice(0, 10);
+  const fxRateToEur = await getFxRateToEur(currency);
+  const change = price - previousClose;
+  const changePercent = previousClose > 0 ? (change / previousClose) * 100 : 0;
+  const priceEur = price * fxRateToEur;
+  const marketTime =
+    typeof meta.regularMarketTime === 'number' && Number.isFinite(meta.regularMarketTime)
+      ? new Date(meta.regularMarketTime * 1000).toISOString()
+      : new Date().toISOString();
+
+  const quote: MarketQuotePayload = {
+    symbol: typeof meta.symbol === 'string' && meta.symbol ? meta.symbol.toUpperCase() : symbol,
+    shortName: cleanStr(meta.shortName || meta.longName || symbol, 120),
+    currency,
+    exchange: cleanStr(meta.exchangeName || '', 40),
+    price: Math.round(price * 10_000) / 10_000,
+    previousClose: Math.round(previousClose * 10_000) / 10_000,
+    change: Math.round(change * 10_000) / 10_000,
+    changePercent: Math.round(changePercent * 100) / 100,
+    priceEur: Math.round(priceEur * 10_000) / 10_000,
+    fxRateToEur: Math.round(fxRateToEur * 100_000) / 100_000,
+    marketTime,
+  };
+
+  quoteCache.set(symbol, { expiresAt: now + QUOTE_CACHE_TTL_MS, quote });
+  return quote;
 }
 
 function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
@@ -251,7 +406,7 @@ function readFullWorkspace(accountId: string) {
     const savingsProducts = (
       db
         .prepare(
-          'SELECT id, name, institution, product_type, initial_balance, current_balance, start_date, notes FROM savings_products ORDER BY name ASC',
+          'SELECT id, name, institution, product_type, initial_balance, current_balance, start_date, notes, ticker, shares, last_price, price_currency, last_price_updated_at FROM savings_products ORDER BY name ASC',
         )
         .all() as {
         id: string;
@@ -262,6 +417,11 @@ function readFullWorkspace(accountId: string) {
         current_balance: number;
         start_date: string;
         notes: string;
+        ticker: string;
+        shares: number;
+        last_price: number;
+        price_currency: string;
+        last_price_updated_at: string;
       }[]
     ).map((r) => ({
       id: r.id,
@@ -273,6 +433,11 @@ function readFullWorkspace(accountId: string) {
       currentBalance: Number(r.current_balance),
       startDate: r.start_date,
       notes: r.notes,
+      ...(r.ticker ? { ticker: r.ticker } : {}),
+      ...(Number(r.shares) > 0 ? { shares: Number(r.shares) } : {}),
+      ...(Number(r.last_price) > 0 ? { lastPrice: Number(r.last_price) } : {}),
+      ...(r.price_currency ? { priceCurrency: r.price_currency } : {}),
+      ...(r.last_price_updated_at ? { lastPriceUpdatedAt: r.last_price_updated_at } : {}),
     }));
 
     const savingsReturns = (
@@ -437,6 +602,60 @@ async function startServer() {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'same-origin');
     next();
+  });
+
+  // --- LIVE MARKET QUOTES ROUTE (PUBLIC QUOTES, STRICT TICKER ALLOWLIST, NO SSRF) ---
+  app.get('/api/market/quotes', async (req, res) => {
+    try {
+      const rawSymbols = typeof req.query.symbols === 'string' ? req.query.symbols : '';
+      const rawList = rawSymbols
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+
+      if (rawList.length === 0) {
+        res.status(400).json({ error: 'Geef minstens één geldige beursticker op.' });
+        return;
+      }
+
+      const uniqueSymbols: string[] = [];
+      const errors: Record<string, string> = {};
+
+      for (const item of rawList.slice(0, 25)) {
+        const cleaned = cleanTicker(item);
+        if (!cleaned) {
+          errors[item.slice(0, 20)] = 'Ongeldige ticker-notatie.';
+          continue;
+        }
+        if (!uniqueSymbols.includes(cleaned)) {
+          uniqueSymbols.push(cleaned);
+        }
+      }
+
+      const quotes: Record<string, MarketQuotePayload> = {};
+      await Promise.all(
+        uniqueSymbols.map(async (sym) => {
+          try {
+            const quote = await fetchMarketQuote(sym);
+            if (quote) {
+              quotes[sym] = quote;
+            } else {
+              errors[sym] = 'Koers niet gevonden op de beurs.';
+            }
+          } catch {
+            errors[sym] = 'Beurskoers tijdelijk niet bereikbaar.';
+          }
+        }),
+      );
+
+      res.json({
+        quotes,
+        errors,
+        fetchedAt: new Date().toISOString(),
+      });
+    } catch {
+      res.status(500).json({ error: 'Kon live beurskoersen niet ophalen.' });
+    }
   });
 
   // --- AUTH ROUTES ---
@@ -840,20 +1059,27 @@ async function startServer() {
 
           if (Array.isArray(data.savingsProducts)) {
             const stmt = db.prepare(
-              'INSERT OR REPLACE INTO savings_products (id, name, institution, product_type, initial_balance, current_balance, start_date, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+              'INSERT OR REPLACE INTO savings_products (id, name, institution, product_type, initial_balance, current_balance, start_date, notes, ticker, shares, last_price, price_currency, last_price_updated_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
             );
             for (const p of data.savingsProducts) {
               const name = cleanStr(p?.name, 120);
               if (!name) continue;
+              const pType = cleanEnum(p?.productType, VALID_SAVINGS_TYPES, 'spaarboekje');
+              const isInv = pType === 'belegging';
               stmt.run(
                 cleanId(p?.id) || makeId('sav'),
                 name,
                 cleanStr(p?.institution, 100),
-                cleanEnum(p?.productType, VALID_SAVINGS_TYPES, 'spaarboekje'),
+                pType,
                 cleanNum(p?.initialBalance, 0, 0, 100000000),
                 cleanNum(p?.currentBalance, 0, 0, 100000000),
                 cleanDate(p?.startDate),
                 cleanStr(p?.notes, 400),
+                isInv ? cleanTicker(p?.ticker) : '',
+                isInv ? cleanShares(p?.shares) : 0,
+                isInv ? cleanPrice(p?.lastPrice) : 0,
+                isInv ? cleanStr(p?.priceCurrency, 10).toUpperCase() : '',
+                isInv ? cleanStr(p?.lastPriceUpdatedAt, 40) : '',
                 now,
                 now,
               );
@@ -1078,17 +1304,24 @@ async function startServer() {
           case 'savingsProducts': {
             const name = cleanStr(body.name, 120);
             if (!name) throw new Error('Naam is verplicht.');
+            const pType = cleanEnum(body.productType, VALID_SAVINGS_TYPES, 'spaarboekje');
+            const isInv = pType === 'belegging';
             db.prepare(
-              'INSERT INTO savings_products (id, name, institution, product_type, initial_balance, current_balance, start_date, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+              'INSERT INTO savings_products (id, name, institution, product_type, initial_balance, current_balance, start_date, notes, ticker, shares, last_price, price_currency, last_price_updated_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
             ).run(
               makeId('sav'),
               name,
               cleanStr(body.institution, 100),
-              cleanEnum(body.productType, VALID_SAVINGS_TYPES, 'spaarboekje'),
+              pType,
               cleanNum(body.initialBalance, 0, 0, 100000000),
               cleanNum(body.currentBalance, 0, 0, 100000000),
               cleanDate(body.startDate),
               cleanStr(body.notes, 400),
+              isInv ? cleanTicker(body.ticker) : '',
+              isInv ? cleanShares(body.shares) : 0,
+              isInv ? cleanPrice(body.lastPrice) : 0,
+              isInv ? cleanStr(body.priceCurrency, 10).toUpperCase() : '',
+              isInv ? cleanStr(body.lastPriceUpdatedAt, 40) : '',
               now,
               now,
             );
@@ -1305,16 +1538,23 @@ async function startServer() {
           case 'savingsProducts': {
             const name = cleanStr(body.name, 120);
             if (!name) throw new Error('Naam is verplicht.');
+            const pType = cleanEnum(body.productType, VALID_SAVINGS_TYPES, 'spaarboekje');
+            const isInv = pType === 'belegging';
             db.prepare(
-              'UPDATE savings_products SET name = ?, institution = ?, product_type = ?, initial_balance = ?, current_balance = ?, start_date = ?, notes = ?, updated_at = ? WHERE id = ?',
+              'UPDATE savings_products SET name = ?, institution = ?, product_type = ?, initial_balance = ?, current_balance = ?, start_date = ?, notes = ?, ticker = ?, shares = ?, last_price = ?, price_currency = ?, last_price_updated_at = ?, updated_at = ? WHERE id = ?',
             ).run(
               name,
               cleanStr(body.institution, 100),
-              cleanEnum(body.productType, VALID_SAVINGS_TYPES, 'spaarboekje'),
+              pType,
               cleanNum(body.initialBalance, 0, 0, 100000000),
               cleanNum(body.currentBalance, 0, 0, 100000000),
               cleanDate(body.startDate),
               cleanStr(body.notes, 400),
+              isInv ? cleanTicker(body.ticker) : '',
+              isInv ? cleanShares(body.shares) : 0,
+              isInv ? cleanPrice(body.lastPrice) : 0,
+              isInv ? cleanStr(body.priceCurrency, 10).toUpperCase() : '',
+              isInv ? cleanStr(body.lastPriceUpdatedAt, 40) : '',
               now,
               id,
             );

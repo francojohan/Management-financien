@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import { Pencil, Plus, Trash2 } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Pencil, Plus, RefreshCw, Search, Trash2, TrendingDown, TrendingUp } from 'lucide-react';
 import {
   SavingsProductInput,
   SavingsReturnInput,
@@ -7,7 +7,15 @@ import {
 } from '../context/FinanceContext';
 import { formatDateNL, formatEUR, getCurrentYear, getTodayISO } from '../lib/formatters';
 import {
+  fetchLiveMarketQuotes,
+  formatQuotePrice,
+  formatTimeNL,
+  isValidTicker,
+  normalizeTicker,
+} from '../lib/marketQuotes';
+import {
   FIELD_LIMITS,
+  MarketQuote,
   SAVINGS_RETURN_LABELS,
   SAVINGS_TYPE_LABELS,
   SavingsProduct,
@@ -26,7 +34,14 @@ const EMPTY_PRODUCT: SavingsProductInput = {
   currentBalance: 0,
   startDate: getTodayISO(),
   notes: '',
+  ticker: '',
+  shares: 0,
+  lastPrice: 0,
+  priceCurrency: '',
+  lastPriceUpdatedAt: '',
 };
+
+const QUOTE_REFRESH_INTERVAL_MS = 60_000;
 
 export function SavingsView() {
   const {
@@ -39,6 +54,7 @@ export function SavingsView() {
     addSavingsReturn,
     updateSavingsReturn,
     deleteSavingsReturn,
+    showToast,
   } = useFinance();
 
   const currentYear = getCurrentYear();
@@ -47,6 +63,15 @@ export function SavingsView() {
   const [productModalOpen, setProductModalOpen] = useState(false);
   const [editingProduct, setEditingProduct] = useState<SavingsProduct | null>(null);
   const [productForm, setProductForm] = useState<SavingsProductInput>(EMPTY_PRODUCT);
+  const [modalQuote, setModalQuote] = useState<MarketQuote | null>(null);
+  const [modalQuoteLoading, setModalQuoteLoading] = useState(false);
+  const [modalQuoteError, setModalQuoteError] = useState<string | null>(null);
+
+  const [liveQuotes, setLiveQuotes] = useState<Record<string, MarketQuote>>({});
+  const [quoteErrors, setQuoteErrors] = useState<Record<string, string>>({});
+  const [quotesLoading, setQuotesLoading] = useState(false);
+  const [lastQuotesFetch, setLastQuotesFetch] = useState<string | null>(null);
+  const [syncingBalances, setSyncingBalances] = useState(false);
 
   const [returnModalOpen, setReturnModalOpen] = useState(false);
   const [editingReturn, setEditingReturn] = useState<SavingsReturn | null>(null);
@@ -64,6 +89,56 @@ export function SavingsView() {
   });
 
   const [submitting, setSubmitting] = useState(false);
+
+  const trackedTickers = useMemo(() => {
+    const syms = savingsProducts
+      .filter((p) => p.productType === 'belegging' && p.ticker && p.ticker.trim().length > 0)
+      .map((p) => normalizeTicker(p.ticker!))
+      .filter((s) => isValidTicker(s));
+    return Array.from(new Set(syms));
+  }, [savingsProducts]);
+
+  const trackedTickersKey = trackedTickers.join(',');
+
+  const refreshLiveQuotes = useCallback(
+    async (silent = false) => {
+      if (!trackedTickersKey) return;
+      const symbols = trackedTickersKey.split(',').filter(Boolean);
+      if (symbols.length === 0) return;
+
+      setQuotesLoading(true);
+      try {
+        const res = await fetchLiveMarketQuotes(symbols);
+        setLiveQuotes((prev) => ({ ...prev, ...res.quotes }));
+        setQuoteErrors(res.errors);
+        setLastQuotesFetch(res.fetchedAt);
+      } catch (err) {
+        if (!silent) {
+          showToast(err instanceof Error ? err.message : 'Kon beurskoersen niet vernieuwen.');
+        }
+      } finally {
+        setQuotesLoading(false);
+      }
+    },
+    [trackedTickersKey, showToast],
+  );
+
+  useEffect(() => {
+    if (!trackedTickersKey) return;
+    let active = true;
+    const run = async () => {
+      if (!active) return;
+      await refreshLiveQuotes(true);
+    };
+    void run();
+    const timer = window.setInterval(() => {
+      if (active) void refreshLiveQuotes(true);
+    }, QUOTE_REFRESH_INTERVAL_MS);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [trackedTickersKey, refreshLiveQuotes]);
 
   const productMap = useMemo(() => {
     const map = new Map<string, SavingsProduct>();
@@ -86,6 +161,16 @@ export function SavingsView() {
     return { totalBalance, totalYieldAll, totalYieldYear };
   }, [savingsProducts, savingsReturns, currentYear]);
 
+  const syncableProducts = useMemo(() => {
+    return savingsProducts.filter((p) => {
+      if (p.productType !== 'belegging' || !p.ticker || !p.shares || p.shares <= 0) return false;
+      const quote = liveQuotes[normalizeTicker(p.ticker)];
+      if (!quote) return false;
+      const liveValue = Math.round(p.shares * quote.priceEur * 100) / 100;
+      return Math.abs(liveValue - p.currentBalance) >= 0.01;
+    });
+  }, [savingsProducts, liveQuotes]);
+
   const filteredReturns = useMemo(() => {
     if (selectedProductId === 'ALL') return savingsReturns;
     return savingsReturns.filter((r) => r.productId === selectedProductId);
@@ -94,11 +179,14 @@ export function SavingsView() {
   const openNewProduct = () => {
     setEditingProduct(null);
     setProductForm({ ...EMPTY_PRODUCT, startDate: getTodayISO() });
+    setModalQuote(null);
+    setModalQuoteError(null);
     setProductModalOpen(true);
   };
 
   const openEditProduct = (prod: SavingsProduct) => {
     setEditingProduct(prod);
+    const normTicker = prod.ticker ? normalizeTicker(prod.ticker) : '';
     setProductForm({
       name: prod.name,
       institution: prod.institution,
@@ -107,24 +195,151 @@ export function SavingsView() {
       currentBalance: prod.currentBalance,
       startDate: prod.startDate,
       notes: prod.notes,
+      ticker: normTicker,
+      shares: prod.shares ?? 0,
+      lastPrice: prod.lastPrice ?? 0,
+      priceCurrency: prod.priceCurrency ?? '',
+      lastPriceUpdatedAt: prod.lastPriceUpdatedAt ?? '',
     });
+    setModalQuote(normTicker && liveQuotes[normTicker] ? liveQuotes[normTicker] : null);
+    setModalQuoteError(null);
     setProductModalOpen(true);
+  };
+
+  const handleLookupModalTicker = async () => {
+    const sym = normalizeTicker(productForm.ticker || '');
+    if (!isValidTicker(sym)) {
+      setModalQuoteError('Voer een geldige ticker in (bijv. IWDA.AS, VWCE.DE, KBC.BR of AAPL).');
+      setModalQuote(null);
+      return;
+    }
+
+    setModalQuoteLoading(true);
+    setModalQuoteError(null);
+    try {
+      const res = await fetchLiveMarketQuotes([sym]);
+      const found = res.quotes[sym];
+      if (!found) {
+        setModalQuote(null);
+        setModalQuoteError(res.errors[sym] || 'Geen beurskoers gevonden voor deze ticker.');
+        return;
+      }
+
+      setModalQuote(found);
+      setLiveQuotes((prev) => ({ ...prev, [sym]: found }));
+      setLastQuotesFetch(res.fetchedAt);
+
+      setProductForm((prev) => {
+        const shares = Number(prev.shares) || 0;
+        const computedValue =
+          shares > 0 ? Math.round(shares * found.priceEur * 100) / 100 : prev.currentBalance;
+        return {
+          ...prev,
+          ticker: sym,
+          name: prev.name.trim() ? prev.name : found.shortName,
+          lastPrice: found.price,
+          priceCurrency: found.currency,
+          lastPriceUpdatedAt: found.marketTime,
+          currentBalance:
+            shares > 0 && prev.currentBalance === 0 ? computedValue : prev.currentBalance,
+          initialBalance:
+            !editingProduct && shares > 0 && prev.initialBalance === 0
+              ? computedValue
+              : prev.initialBalance,
+        };
+      });
+    } catch (err) {
+      setModalQuoteError(err instanceof Error ? err.message : 'Kon beurskoers niet ophalen.');
+    } finally {
+      setModalQuoteLoading(false);
+    }
+  };
+
+  const handleSyncSingleProductBalance = async (prod: SavingsProduct, quote: MarketQuote) => {
+    if (!prod.shares || prod.shares <= 0) return;
+    const liveValue = Math.round(prod.shares * quote.priceEur * 100) / 100;
+    setSyncingBalances(true);
+    try {
+      await updateSavingsProduct(prod.id, {
+        name: prod.name,
+        institution: prod.institution,
+        productType: prod.productType,
+        initialBalance: prod.initialBalance,
+        currentBalance: liveValue,
+        startDate: prod.startDate,
+        notes: prod.notes,
+        ticker: prod.ticker,
+        shares: prod.shares,
+        lastPrice: quote.price,
+        priceCurrency: quote.currency,
+        lastPriceUpdatedAt: quote.marketTime,
+      });
+    } finally {
+      setSyncingBalances(false);
+    }
+  };
+
+  const handleSyncAllBalances = async () => {
+    if (syncableProducts.length === 0) return;
+    setSyncingBalances(true);
+    try {
+      for (const prod of syncableProducts) {
+        const quote = prod.ticker ? liveQuotes[normalizeTicker(prod.ticker)] : undefined;
+        if (!quote || !prod.shares || prod.shares <= 0) continue;
+        const liveValue = Math.round(prod.shares * quote.priceEur * 100) / 100;
+        await updateSavingsProduct(prod.id, {
+          name: prod.name,
+          institution: prod.institution,
+          productType: prod.productType,
+          initialBalance: prod.initialBalance,
+          currentBalance: liveValue,
+          startDate: prod.startDate,
+          notes: prod.notes,
+          ticker: prod.ticker,
+          shares: prod.shares,
+          lastPrice: quote.price,
+          priceCurrency: quote.currency,
+          lastPriceUpdatedAt: quote.marketTime,
+        });
+      }
+      showToast(
+        `${syncableProducts.length} ${
+          syncableProducts.length === 1 ? 'belegging' : 'beleggingen'
+        } bijgewerkt op basis van live beurskoers.`,
+      );
+    } finally {
+      setSyncingBalances(false);
+    }
   };
 
   const handleSaveProduct = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!productForm.name.trim()) return;
+    const isInvestment = productForm.productType === 'belegging';
+    const cleanedTicker = isInvestment ? normalizeTicker(productForm.ticker || '') : '';
+    if (isInvestment && cleanedTicker && !isValidTicker(cleanedTicker)) {
+      setModalQuoteError('Ongeldige ticker-notatie. Gebruik enkel letters, cijfers, punt of streepje.');
+      return;
+    }
+
+    const payload: SavingsProductInput = {
+      ...productForm,
+      ticker: cleanedTicker,
+      shares: isInvestment ? Math.max(0, Number(productForm.shares) || 0) : 0,
+      lastPrice: isInvestment ? Math.max(0, Number(productForm.lastPrice) || 0) : 0,
+      priceCurrency: isInvestment ? productForm.priceCurrency || '' : '',
+      lastPriceUpdatedAt: isInvestment ? productForm.lastPriceUpdatedAt || '' : '',
+    };
+
     setSubmitting(true);
     try {
       if (editingProduct) {
-        await updateSavingsProduct(editingProduct.id, productForm);
+        await updateSavingsProduct(editingProduct.id, payload);
       } else {
         await addSavingsProduct({
-          ...productForm,
+          ...payload,
           currentBalance:
-            productForm.currentBalance > 0
-              ? productForm.currentBalance
-              : productForm.initialBalance,
+            payload.currentBalance > 0 ? payload.currentBalance : payload.initialBalance,
         });
       }
       setProductModalOpen(false);
@@ -299,19 +514,49 @@ export function SavingsView() {
 
       {/* Savings Products List */}
       <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="px-6 py-4 border-b border-slate-200">
-          <h3 className="text-base font-semibold text-slate-900">Uw spaarproducten</h3>
-          <p className="text-xs text-slate-500 mt-0.5">
-            Spaarboekjes, termijnrekeningen, pensioensparen en beleggingen
-          </p>
+        <div className="px-6 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h3 className="text-base font-semibold text-slate-900">Uw spaarproducten</h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Spaarboekjes, termijnrekeningen, pensioensparen en beleggingen met live beurskoersen
+            </p>
+          </div>
+          {trackedTickers.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2">
+              {lastQuotesFetch && (
+                <span className="text-xs font-num text-slate-500">
+                  Beurskoers {formatTimeNL(lastQuotesFetch)}
+                </span>
+              )}
+              <button
+                type="button"
+                disabled={quotesLoading}
+                onClick={() => void refreshLiveQuotes(false)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-50 transition-colors cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${quotesLoading ? 'animate-spin' : ''}`} />
+                Koersen vernieuwen
+              </button>
+              {syncableProducts.length > 0 && (
+                <button
+                  type="button"
+                  disabled={syncingBalances}
+                  onClick={() => void handleSyncAllBalances()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-emerald-700 rounded-lg hover:bg-emerald-800 disabled:opacity-50 transition-colors cursor-pointer"
+                >
+                  Saldi bijwerken ({syncableProducts.length})
+                </button>
+              )}
+            </div>
+          )}
         </div>
 
         {savingsProducts.length === 0 ? (
           <div className="p-10 text-center">
             <p className="text-sm font-medium text-slate-700">Nog geen spaarproducten</p>
             <p className="text-xs text-slate-500 mt-1">
-              Voeg uw spaarboekje, termijnrekening of pensioensparen toe om het rendement op te
-              volgen.
+              Voeg uw spaarboekje, termijnrekening, pensioensparen of belegging toe om het
+              rendement op te volgen.
             </p>
             <button
               type="button"
@@ -329,6 +574,9 @@ export function SavingsView() {
                 <tr className="border-b border-slate-100 text-xs font-medium text-slate-500">
                   <th className="py-3 px-6">Product & instelling</th>
                   <th className="py-3 px-4">Type</th>
+                  {trackedTickers.length > 0 && (
+                    <th className="py-3 px-4 text-right">Live beurskoers</th>
+                  )}
                   <th className="py-3 px-4 text-right">Startsaldo</th>
                   <th className="py-3 px-4 text-right">Huidig saldo</th>
                   <th className="py-3 px-4 text-right">Rendement</th>
@@ -344,23 +592,101 @@ export function SavingsView() {
                         (r.entryType === 'kwartaalrendement' || r.entryType === 'jaarafrekening'),
                     )
                     .reduce((s, r) => s + r.amount, 0);
+                  const sym =
+                    prod.productType === 'belegging' && prod.ticker
+                      ? normalizeTicker(prod.ticker)
+                      : '';
+                  const quote = sym ? liveQuotes[sym] : undefined;
+                  const quoteErr = sym ? quoteErrors[sym] : undefined;
+                  const livePositionEur =
+                    quote && prod.shares && prod.shares > 0
+                      ? Math.round(prod.shares * quote.priceEur * 100) / 100
+                      : null;
+                  const canSyncRow =
+                    livePositionEur !== null &&
+                    Math.abs(livePositionEur - prod.currentBalance) >= 0.01;
+
                   return (
                     <tr key={prod.id} className="hover:bg-slate-50/70 transition-colors">
                       <td className="py-3.5 px-6">
-                        <p className="font-medium text-slate-900">{prod.name}</p>
+                        <div className="flex items-center gap-2">
+                          <p className="font-medium text-slate-900">{prod.name}</p>
+                          {sym && (
+                            <span className="font-mono text-[11px] font-semibold text-slate-700 bg-slate-100 border border-slate-200 px-1.5 py-0.5 rounded">
+                              {sym}
+                            </span>
+                          )}
+                        </div>
                         <p className="text-xs text-slate-500">
                           {prod.institution || 'Instelling niet opgegeven'} · Start{' '}
                           {formatDateNL(prod.startDate)}
+                          {prod.productType === 'belegging' && prod.shares && prod.shares > 0
+                            ? ` · ${prod.shares.toLocaleString('nl-BE', { maximumFractionDigits: 4 })} stuks`
+                            : ''}
                         </p>
                       </td>
                       <td className="py-3.5 px-4 text-slate-600">
                         {SAVINGS_TYPE_LABELS[prod.productType]}
                       </td>
+                      {trackedTickers.length > 0 && (
+                        <td className="py-3.5 px-4 text-right whitespace-nowrap">
+                          {!sym ? (
+                            <span className="text-xs text-slate-400">—</span>
+                          ) : quote ? (
+                            <div className="space-y-0.5">
+                              <p className="font-num font-semibold text-slate-900">
+                                {formatQuotePrice(quote.price, quote.currency)}
+                                {quote.currency !== 'EUR' && (
+                                  <span className="text-xs font-normal text-slate-500 ml-1">
+                                    ({formatEUR(quote.priceEur)})
+                                  </span>
+                                )}
+                              </p>
+                              <p
+                                className={`inline-flex items-center justify-end gap-1 text-xs font-num font-medium ${
+                                  quote.changePercent >= 0 ? 'text-emerald-700' : 'text-red-700'
+                                }`}
+                              >
+                                {quote.changePercent >= 0 ? (
+                                  <TrendingUp className="w-3 h-3" />
+                                ) : (
+                                  <TrendingDown className="w-3 h-3" />
+                                )}
+                                {quote.changePercent >= 0 ? '+' : ''}
+                                {quote.changePercent.toFixed(2)}%
+                              </p>
+                              {livePositionEur !== null && (
+                                <p className="text-xs font-num text-slate-500">
+                                  Waarde: {formatEUR(livePositionEur)}
+                                </p>
+                              )}
+                            </div>
+                          ) : quoteErr ? (
+                            <span className="text-xs text-amber-700">{quoteErr}</span>
+                          ) : prod.lastPrice && prod.lastPrice > 0 ? (
+                            <span className="text-xs font-num text-slate-500">
+                              {formatQuotePrice(prod.lastPrice, prod.priceCurrency || 'EUR')}
+                            </span>
+                          ) : (
+                            <span className="text-xs text-slate-400">Laden...</span>
+                          )}
+                        </td>
+                      )}
                       <td className="py-3.5 px-4 text-right font-num text-slate-600 whitespace-nowrap">
                         {formatEUR(prod.initialBalance)}
                       </td>
                       <td className="py-3.5 px-4 text-right font-num font-semibold text-slate-900 whitespace-nowrap">
-                        {formatEUR(prod.currentBalance)}
+                        <div>{formatEUR(prod.currentBalance)}</div>
+                        {canSyncRow && quote && (
+                          <button
+                            type="button"
+                            disabled={syncingBalances}
+                            onClick={() => void handleSyncSingleProductBalance(prod, quote)}
+                            className="mt-0.5 text-[11px] font-sans font-medium text-emerald-700 hover:text-emerald-900 underline underline-offset-2 cursor-pointer"
+                          >
+                            Bijwerken naar {formatEUR(livePositionEur!)}
+                          </button>
+                        )}
                       </td>
                       <td className="py-3.5 px-4 text-right font-num font-medium text-emerald-700 whitespace-nowrap">
                         {prodYield >= 0 ? '+' : ''}
@@ -526,7 +852,11 @@ export function SavingsView() {
                 maxLength={FIELD_LIMITS.name}
                 value={productForm.name}
                 onChange={(e) => setProductForm({ ...productForm, name: e.target.value })}
-                placeholder="Bijv. KBC Spaarboekje"
+                placeholder={
+                  productForm.productType === 'belegging'
+                    ? 'Bijv. iShares MSCI World ETF'
+                    : 'Bijv. KBC Spaarboekje'
+                }
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
               />
             </div>
@@ -534,12 +864,17 @@ export function SavingsView() {
               <label className="block text-xs font-medium text-slate-700 mb-1">Type</label>
               <select
                 value={productForm.productType}
-                onChange={(e) =>
+                onChange={(e) => {
+                  const nextType = e.target.value as SavingsProductType;
                   setProductForm({
                     ...productForm,
-                    productType: e.target.value as SavingsProductType,
-                  })
-                }
+                    productType: nextType,
+                  });
+                  if (nextType !== 'belegging') {
+                    setModalQuote(null);
+                    setModalQuoteError(null);
+                  }
+                }}
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
               >
                 {Object.entries(SAVINGS_TYPE_LABELS).map(([k, label]) => (
@@ -550,6 +885,143 @@ export function SavingsView() {
               </select>
             </div>
           </div>
+
+          {productForm.productType === 'belegging' && (
+            <div className="bg-slate-50 border border-slate-200 rounded-lg p-4 space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Beursticker (live koers)
+                  </label>
+                  <div className="flex gap-1.5">
+                    <input
+                      type="text"
+                      maxLength={FIELD_LIMITS.ticker}
+                      value={productForm.ticker || ''}
+                      onChange={(e) => {
+                        setProductForm({
+                          ...productForm,
+                          ticker: e.target.value.toUpperCase(),
+                        });
+                        setModalQuoteError(null);
+                      }}
+                      placeholder="Bijv. IWDA.AS, KBC.BR, AAPL"
+                      className="w-full px-3 py-2 text-sm font-mono uppercase border border-slate-300 rounded-lg bg-white"
+                    />
+                    <button
+                      type="button"
+                      disabled={modalQuoteLoading || !(productForm.ticker || '').trim()}
+                      onClick={() => void handleLookupModalTicker()}
+                      className="inline-flex items-center gap-1 px-3 py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <Search className="w-3.5 h-3.5" />
+                      {modalQuoteLoading ? 'Zoeken...' : 'Koers'}
+                    </button>
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Aantal stuks (optioneel)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.0001"
+                    value={productForm.shares || ''}
+                    onChange={(e) => {
+                      const sharesVal = Math.max(0, Number(e.target.value) || 0);
+                      setProductForm((prev) => ({
+                        ...prev,
+                        shares: sharesVal,
+                      }));
+                    }}
+                    placeholder="Bijv. 25"
+                    className="w-full px-3 py-2 text-sm font-num border border-slate-300 rounded-lg bg-white"
+                  />
+                </div>
+              </div>
+
+              <p className="text-[11px] text-slate-500">
+                Gebruik beurssymbolen zoals <span className="font-mono">IWDA.AS</span> (Amsterdam),{' '}
+                <span className="font-mono">KBC.BR</span> (Brussel),{' '}
+                <span className="font-mono">VWCE.DE</span> (Xetra) of{' '}
+                <span className="font-mono">AAPL</span> (VS). Koersen worden automatisch omgezet
+                naar EUR.
+              </p>
+
+              {modalQuoteError && (
+                <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-md px-3 py-2">
+                  {modalQuoteError}
+                </p>
+              )}
+
+              {modalQuote && (
+                <div className="bg-white border border-slate-200 rounded-lg p-3 space-y-2">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <p className="text-xs font-semibold text-slate-900">
+                        {modalQuote.shortName}{' '}
+                        <span className="font-mono text-slate-500">({modalQuote.symbol})</span>
+                      </p>
+                      <p className="text-[11px] text-slate-500">
+                        {modalQuote.exchange || 'Beurs'} · Bijgewerkt{' '}
+                        {formatTimeNL(modalQuote.marketTime)}
+                      </p>
+                    </div>
+                    <div className="text-right">
+                      <p className="text-sm font-bold font-num text-slate-900">
+                        {formatQuotePrice(modalQuote.price, modalQuote.currency)}
+                      </p>
+                      <p
+                        className={`text-xs font-num font-medium ${
+                          modalQuote.changePercent >= 0 ? 'text-emerald-700' : 'text-red-700'
+                        }`}
+                      >
+                        {modalQuote.changePercent >= 0 ? '+' : ''}
+                        {modalQuote.changePercent.toFixed(2)}%
+                        {modalQuote.currency !== 'EUR'
+                          ? ` · ${formatEUR(modalQuote.priceEur)}`
+                          : ''}
+                      </p>
+                    </div>
+                  </div>
+
+                  {Number(productForm.shares) > 0 && (
+                    <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs text-slate-600">
+                        Live positiewaarde:{' '}
+                        <strong className="font-num text-slate-900">
+                          {formatEUR(
+                            Math.round(Number(productForm.shares) * modalQuote.priceEur * 100) /
+                              100,
+                          )}
+                        </strong>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const computed =
+                            Math.round(Number(productForm.shares) * modalQuote.priceEur * 100) /
+                            100;
+                          setProductForm((prev) => ({
+                            ...prev,
+                            currentBalance: computed,
+                            initialBalance:
+                              !editingProduct && prev.initialBalance === 0
+                                ? computed
+                                : prev.initialBalance,
+                          }));
+                        }}
+                        className="px-2.5 py-1 text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-md hover:bg-emerald-100 transition-colors cursor-pointer"
+                      >
+                        Overnemen als huidig saldo
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>

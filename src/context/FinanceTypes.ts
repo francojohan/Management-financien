@@ -76,6 +76,11 @@ export interface SavingsProductInput {
   currentBalance: number;
   startDate: string;
   notes: string;
+  ticker?: string;
+  shares?: number;
+  lastPrice?: number;
+  priceCurrency?: string;
+  lastPriceUpdatedAt?: string;
 }
 
 export interface SavingsReturnInput {

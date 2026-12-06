@@ -116,6 +116,25 @@ export interface SavingsProduct {
   currentBalance: number;
   startDate: string; // YYYY-MM-DD
   notes: string;
+  ticker?: string;
+  shares?: number;
+  lastPrice?: number;
+  priceCurrency?: string;
+  lastPriceUpdatedAt?: string;
+}
+
+export interface MarketQuote {
+  symbol: string;
+  shortName: string;
+  currency: string;
+  exchange: string;
+  price: number;
+  previousClose: number;
+  change: number;
+  changePercent: number;
+  priceEur: number;
+  fxRateToEur: number;
+  marketTime: string;
 }
 
 export interface SavingsReturn {
@@ -270,5 +289,6 @@ export const FIELD_LIMITS = {
   savingsNotes: 400,
   institution: 100,
   licensePlate: 30,
+  ticker: 20,
   notes: 300,
 } as const;

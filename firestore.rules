@@ -155,7 +155,7 @@ service cloud.firestore {
 
     function isValidSavingsProduct(data, userId) {
       return data.keys().hasAll(['ownerId', 'name', 'institution', 'productType', 'initialBalance', 'currentBalance', 'startDate', 'notes', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['ownerId', 'name', 'institution', 'productType', 'initialBalance', 'currentBalance', 'startDate', 'notes', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'name', 'institution', 'productType', 'initialBalance', 'currentBalance', 'startDate', 'notes', 'ticker', 'shares', 'lastPrice', 'priceCurrency', 'lastPriceUpdatedAt', 'createdAt', 'updatedAt'])
         && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
         && data.institution is string && data.institution.size() <= 100
@@ -164,6 +164,11 @@ service cloud.firestore {
         && data.currentBalance is number && data.currentBalance >= 0 && data.currentBalance <= 100000000
         && isValidDateStr(data.startDate)
         && data.notes is string && data.notes.size() <= 400
+        && (!('ticker' in data) || (data.ticker is string && data.ticker.size() <= 20 && (data.ticker == '' || data.ticker.matches('^[A-Za-z0-9.^=\\-]{1,20}$'))))
+        && (!('shares' in data) || (data.shares is number && data.shares >= 0 && data.shares <= 100000000))
+        && (!('lastPrice' in data) || (data.lastPrice is number && data.lastPrice >= 0 && data.lastPrice <= 100000000))
+        && (!('priceCurrency' in data) || (data.priceCurrency is string && data.priceCurrency.size() <= 10))
+        && (!('lastPriceUpdatedAt' in data) || (data.lastPriceUpdatedAt is string && data.lastPriceUpdatedAt.size() <= 40))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -348,7 +353,7 @@ service cloud.firestore {
           && isValidId(userId) && isValidId(productId)
           && isValidSavingsProduct(incoming(), userId)
           && isImmutableMetaPreserved()
-          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'institution', 'productType', 'initialBalance', 'currentBalance', 'startDate', 'notes', 'updatedAt']);
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'institution', 'productType', 'initialBalance', 'currentBalance', 'startDate', 'notes', 'ticker', 'shares', 'lastPrice', 'priceCurrency', 'lastPriceUpdatedAt', 'updatedAt']);
         allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(productId) && existing().ownerId == request.auth.uid;
       }
 

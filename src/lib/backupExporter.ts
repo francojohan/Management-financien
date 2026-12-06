@@ -307,6 +307,8 @@ export function exportBackupToExcel(data: BackupSnapshotData): number {
     'Naam',
     'Instelling',
     'Type',
+    'Ticker',
+    'Aantal stuks',
     'Startdatum',
     'Beginsaldo',
     'Huidig saldo',
@@ -316,6 +318,8 @@ export function exportBackupToExcel(data: BackupSnapshotData): number {
     Naam: p.name,
     Instelling: p.institution,
     Type: SAVINGS_TYPE_LABELS[p.productType] || p.productType,
+    Ticker: p.productType === 'belegging' ? p.ticker || '' : '',
+    'Aantal stuks': p.productType === 'belegging' && p.shares ? p.shares : '',
     Startdatum: p.startDate,
     Beginsaldo: p.initialBalance,
     'Huidig saldo': p.currentBalance,
@@ -323,7 +327,7 @@ export function exportBackupToExcel(data: BackupSnapshotData): number {
   }));
   XLSX.utils.book_append_sheet(
     wb,
-    buildSheetWithHeaders(savProdHeaders, savProdRows, [28, 22, 20, 14, 15, 15, 32]),
+    buildSheetWithHeaders(savProdHeaders, savProdRows, [28, 22, 20, 14, 14, 14, 15, 15, 32]),
     'Spaarproducten',
   );
 

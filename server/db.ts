@@ -150,6 +150,11 @@ function initAccountSchema(db: DatabaseSync): void {
       current_balance REAL NOT NULL DEFAULT 0,
       start_date TEXT NOT NULL,
       notes TEXT NOT NULL DEFAULT '',
+      ticker TEXT NOT NULL DEFAULT '',
+      shares REAL NOT NULL DEFAULT 0,
+      last_price REAL NOT NULL DEFAULT 0,
+      price_currency TEXT NOT NULL DEFAULT '',
+      last_price_updated_at TEXT NOT NULL DEFAULT '',
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
@@ -220,6 +225,26 @@ function initAccountSchema(db: DatabaseSync): void {
       updated_at TEXT NOT NULL
     );
   `);
+
+  // Safe idempotent migration for pre-existing standalone account databases
+  const spCols = new Set(
+    (db.prepare('PRAGMA table_info(savings_products)').all() as { name: string }[]).map((c) => c.name),
+  );
+  if (!spCols.has('ticker')) {
+    db.exec("ALTER TABLE savings_products ADD COLUMN ticker TEXT NOT NULL DEFAULT ''");
+  }
+  if (!spCols.has('shares')) {
+    db.exec('ALTER TABLE savings_products ADD COLUMN shares REAL NOT NULL DEFAULT 0');
+  }
+  if (!spCols.has('last_price')) {
+    db.exec('ALTER TABLE savings_products ADD COLUMN last_price REAL NOT NULL DEFAULT 0');
+  }
+  if (!spCols.has('price_currency')) {
+    db.exec("ALTER TABLE savings_products ADD COLUMN price_currency TEXT NOT NULL DEFAULT ''");
+  }
+  if (!spCols.has('last_price_updated_at')) {
+    db.exec("ALTER TABLE savings_products ADD COLUMN last_price_updated_at TEXT NOT NULL DEFAULT ''");
+  }
 }
 
 /**
