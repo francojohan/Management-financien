@@ -1,5 +1,6 @@
 services:
   vermogenbeheer:
+    image: ghcr.io/francojohan/management-financien:latest
     build:
       context: .
       dockerfile: Dockerfile

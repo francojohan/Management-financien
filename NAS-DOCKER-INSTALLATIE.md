@@ -23,6 +23,38 @@ Deze handleiding legt uit hoe u **VermogenBeheer** volledig zelfstandig en 100% 
    docker compose up -d --build
    ```
 
+## TrueNAS SCALE Installatie (via gepubliceerde Docker image)
+Deze repository publiceert automatisch een Docker image naar GitHub Container Registry (`ghcr.io/francojohan/management-financien:latest`) bij elke push naar `main`.
+
+> **Let op (eerste keer):** Zet op GitHub onder **Packages → management-financien → Package settings → Change visibility** het package op **Public** (of gebruik een GitHub Personal Access Token met `read:packages` in TrueNAS).
+
+### Optie A — TrueNAS Custom App (UI)
+1. Ga in TrueNAS naar **Apps → Discover Apps → Custom App**.
+2. Vul bij **Image Repository** in: `ghcr.io/francojohan/management-financien` en bij **Image Tag**: `latest`.
+3. Voeg onder **Network Configuration / Port Forwarding** poort `3000` (Container Port) → `3000` (Node Port, TCP) toe.
+4. Voeg onder **Storage** een **Host Path** volume toe:
+   - **Mount Path (in container):** `/app/data`
+   - **Host Path (op TrueNAS):** bijv. `/mnt/<jouw-pool>/apps/vermogenbeheer/data`
+5. Sla op en start de app.
+
+### Optie B — TrueNAS Install via YAML
+Gebruik in TrueNAS **Apps → Discover Apps → ⋮ → Install via YAML** onderstaande configuratie (pas het host-pad aan naar jouw pool):
+```yaml
+services:
+  vermogenbeheer:
+    image: ghcr.io/francojohan/management-financien:latest
+    container_name: vermogenbeheer
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      - NODE_ENV=production
+      - PORT=3000
+      - DATA_DIR=/app/data
+    volumes:
+      - /mnt/<jouw-pool>/apps/vermogenbeheer/data:/app/data
+```
+
 ## Stap 3 — Openen & account "Johan" instellen
 1. Open op uw laptop of smartphone in de browser:
    `http://<IP-ADRES-VAN-UW-NAS>:3000`
