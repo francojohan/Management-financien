@@ -1,0 +1,6 @@
+{
+  "name": "VermogenBeheer",
+  "description": "Persoonlijk financieel beheer voor vastgoed, inkomstenbronnen, spaarproducten, vermogensgroei, vaste uitgaven en autokosten.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,10 @@
+node_modules
+dist
+data
+.git
+.env
+.env.local
+firebase-applet-config.json
+firebase-blueprint.json
+firestore.rules
+*.log

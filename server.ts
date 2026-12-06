@@ -1,0 +1,1674 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import express, { type NextFunction, type Request, type Response } from 'express';
+import {
+  checkLoginRateLimit,
+  clearFailedLogin,
+  generateSessionToken,
+  hashPassword,
+  hashSessionToken,
+  recordFailedLogin,
+  validatePassword,
+  validateUsername,
+  verifyPassword,
+} from './server/auth.ts';
+import {
+  createAccount,
+  createSession,
+  deleteSession,
+  findAccountById,
+  findAccountBySessionTokenHash,
+  findAccountByUsername,
+  getAuthStatus,
+  updateAccountPassword,
+  withAccountDb,
+  type PublicAccount,
+} from './server/db.ts';
+
+interface AuthenticatedRequest extends Request {
+  account?: PublicAccount;
+  sessionTokenHash?: string;
+}
+
+const VALID_PROPERTY_TYPES = new Set(['hoofdwoning', 'verhuurd', 'tweede_verblijf', 'overig']);
+const VALID_INCOME_CATEGORIES = new Set([
+  'loon',
+  'pensioen',
+  'onderhoudsgeld',
+  'uitkering_kinderbijslag',
+  'dividend_rente',
+  'diverse',
+  'huur',
+  'seizoensverhuur',
+  'energie',
+  'parking_garage',
+  'subsidie_premie',
+  'overig',
+]);
+const VALID_FREQUENCIES = new Set(['maandelijks', 'driemaandelijks', 'jaarlijks', 'eenmalig']);
+const VALID_EXPENSE_FREQUENCIES = new Set(['maandelijks', 'driemaandelijks', 'jaarlijks', 'variabel']);
+const VALID_SAVINGS_TYPES = new Set([
+  'spaarboekje',
+  'termijnrekening',
+  'pensioensparen',
+  'belegging',
+  'overig',
+]);
+const VALID_SAVINGS_RETURN_TYPES = new Set([
+  'kwartaalrendement',
+  'jaarafrekening',
+  'storting',
+  'opname',
+]);
+const VALID_EXPENSE_CATEGORIES = new Set([
+  'gas',
+  'elektriciteit',
+  'water',
+  'internet_telecom',
+  'verzekering',
+  'rijbelasting',
+  'onderhoud',
+  'herstelling',
+  'belasting_ki',
+  'overig',
+]);
+const VALID_FUEL_TYPES = new Set(['benzine', 'diesel', 'hybride', 'elektrisch', 'lpg_cng']);
+const DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+
+function makeId(prefix: string): string {
+  return `${prefix}_${Date.now().toString(36)}_${crypto.randomBytes(5).toString('hex')}`;
+}
+
+function cleanStr(val: unknown, maxLen: number): string {
+  if (typeof val !== 'string') return '';
+  return val.trim().slice(0, maxLen);
+}
+
+function cleanNum(val: unknown, fallback = 0, min = -100000000, max = 100000000): number {
+  const n = typeof val === 'number' ? val : Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, Math.round(n * 100) / 100));
+}
+
+function cleanDate(val: unknown): string {
+  if (typeof val === 'string' && DATE_REGEX.test(val.trim())) return val.trim();
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+}
+
+function cleanEnum(val: unknown, allowed: Set<string>, fallback: string): string {
+  return typeof val === 'string' && allowed.has(val) ? val : fallback;
+}
+
+function cleanId(val: unknown): string {
+  if (typeof val !== 'string') return '';
+  const s = val.trim();
+  if (!s || s.length > 80 || !/^[a-zA-Z0-9_-]+$/.test(s)) return '';
+  return s;
+}
+
+function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
+  const header = req.headers.authorization;
+  if (!header || !header.startsWith('Bearer ')) {
+    res.status(401).json({ error: 'Niet aangemeld.' });
+    return;
+  }
+  const rawToken = header.slice('Bearer '.length).trim();
+  if (!rawToken || rawToken.length < 32) {
+    res.status(401).json({ error: 'Ongeldige sessie.' });
+    return;
+  }
+  const tokenHash = hashSessionToken(rawToken);
+  const account = findAccountBySessionTokenHash(tokenHash);
+  if (!account) {
+    res.status(401).json({ error: 'Sessie verlopen. Meld u opnieuw aan.' });
+    return;
+  }
+  req.account = account;
+  req.sessionTokenHash = tokenHash;
+  next();
+}
+
+function readFullWorkspace(accountId: string) {
+  return withAccountDb(accountId, (db) => {
+    const profRow = db
+      .prepare('SELECT id, initialized_defaults, initialized_persons, currency FROM profile WHERE id = ?')
+      .get('main') as
+      | { id: string; initialized_defaults: number; initialized_persons: number; currency: string }
+      | undefined;
+
+    const profile = profRow
+      ? {
+          id: accountId,
+          ownerId: accountId,
+          initializedDefaults: Boolean(profRow.initialized_defaults),
+          initializedPersons: Boolean(profRow.initialized_persons),
+          currency: 'EUR' as const,
+        }
+      : {
+          id: accountId,
+          ownerId: accountId,
+          initializedDefaults: false,
+          initializedPersons: false,
+          currency: 'EUR' as const,
+        };
+
+    const persons = (
+      db.prepare('SELECT id, name, role, notes FROM persons ORDER BY name ASC').all() as {
+        id: string;
+        name: string;
+        role: string;
+        notes: string;
+      }[]
+    ).map((r) => ({ id: r.id, ownerId: accountId, name: r.name, role: r.role, notes: r.notes }));
+
+    const properties = (
+      db
+        .prepare(
+          'SELECT id, name, property_type, address, estimated_value, financial_regime, monthly_mortgage, notes FROM properties ORDER BY name ASC',
+        )
+        .all() as {
+        id: string;
+        name: string;
+        property_type: string;
+        address: string;
+        estimated_value: number;
+        financial_regime: string;
+        monthly_mortgage: number;
+        notes: string;
+      }[]
+    ).map((r) => ({
+      id: r.id,
+      ownerId: accountId,
+      name: r.name,
+      propertyType: r.property_type,
+      address: r.address,
+      estimatedValue: Number(r.estimated_value),
+      financialRegime: r.financial_regime,
+      monthlyMortgage: Number(r.monthly_mortgage),
+      notes: r.notes,
+    }));
+
+    const incomeSources = (
+      db
+        .prepare(
+          'SELECT id, property_id, person_id, name, category, default_amount, frequency, active, notes FROM income_sources ORDER BY name ASC',
+        )
+        .all() as {
+        id: string;
+        property_id: string;
+        person_id: string;
+        name: string;
+        category: string;
+        default_amount: number;
+        frequency: string;
+        active: number;
+        notes: string;
+      }[]
+    ).map((r) => ({
+      id: r.id,
+      ownerId: accountId,
+      propertyId: r.property_id,
+      personId: r.person_id,
+      name: r.name,
+      category: r.category,
+      defaultAmount: Number(r.default_amount),
+      frequency: r.frequency,
+      active: Boolean(r.active),
+      notes: r.notes,
+    }));
+
+    const incomeEntries = (
+      db
+        .prepare(
+          'SELECT id, property_id, person_id, category, source_id, source_name, amount, date, notes FROM income_entries ORDER BY date DESC',
+        )
+        .all() as {
+        id: string;
+        property_id: string;
+        person_id: string;
+        category: string;
+        source_id: string;
+        source_name: string;
+        amount: number;
+        date: string;
+        notes: string;
+      }[]
+    ).map((r) => ({
+      id: r.id,
+      ownerId: accountId,
+      propertyId: r.property_id,
+      personId: r.person_id,
+      category: r.category,
+      sourceId: r.source_id,
+      sourceName: r.source_name,
+      amount: Number(r.amount),
+      date: r.date,
+      notes: r.notes,
+    }));
+
+    const savingsProducts = (
+      db
+        .prepare(
+          'SELECT id, name, institution, product_type, initial_balance, current_balance, start_date, notes FROM savings_products ORDER BY name ASC',
+        )
+        .all() as {
+        id: string;
+        name: string;
+        institution: string;
+        product_type: string;
+        initial_balance: number;
+        current_balance: number;
+        start_date: string;
+        notes: string;
+      }[]
+    ).map((r) => ({
+      id: r.id,
+      ownerId: accountId,
+      name: r.name,
+      institution: r.institution,
+      productType: r.product_type,
+      initialBalance: Number(r.initial_balance),
+      currentBalance: Number(r.current_balance),
+      startDate: r.start_date,
+      notes: r.notes,
+    }));
+
+    const savingsReturns = (
+      db
+        .prepare(
+          'SELECT id, product_id, entry_type, year, quarter, date, amount, balance_after, notes FROM savings_returns ORDER BY date DESC',
+        )
+        .all() as {
+        id: string;
+        product_id: string;
+        entry_type: string;
+        year: number;
+        quarter: number;
+        date: string;
+        amount: number;
+        balance_after: number;
+        notes: string;
+      }[]
+    ).map((r) => ({
+      id: r.id,
+      ownerId: accountId,
+      productId: r.product_id,
+      entryType: r.entry_type,
+      year: Number(r.year),
+      quarter: Number(r.quarter),
+      date: r.date,
+      amount: Number(r.amount),
+      balanceAfter: Number(r.balance_after),
+      notes: r.notes,
+    }));
+
+    const expenseDefinitions = (
+      db
+        .prepare(
+          'SELECT id, name, category, default_amount, frequency, property_id, vehicle_id, active, notes FROM expense_definitions ORDER BY name ASC',
+        )
+        .all() as {
+        id: string;
+        name: string;
+        category: string;
+        default_amount: number;
+        frequency: string;
+        property_id: string;
+        vehicle_id: string;
+        active: number;
+        notes: string;
+      }[]
+    ).map((r) => ({
+      id: r.id,
+      ownerId: accountId,
+      name: r.name,
+      category: r.category,
+      defaultAmount: Number(r.default_amount),
+      frequency: r.frequency,
+      propertyId: r.property_id,
+      vehicleId: r.vehicle_id,
+      active: Boolean(r.active),
+      notes: r.notes,
+    }));
+
+    const expenseEntries = (
+      db
+        .prepare(
+          'SELECT id, definition_id, name, category, amount, date, property_id, vehicle_id, notes FROM expense_entries ORDER BY date DESC',
+        )
+        .all() as {
+        id: string;
+        definition_id: string;
+        name: string;
+        category: string;
+        amount: number;
+        date: string;
+        property_id: string;
+        vehicle_id: string;
+        notes: string;
+      }[]
+    ).map((r) => ({
+      id: r.id,
+      ownerId: accountId,
+      definitionId: r.definition_id,
+      name: r.name,
+      category: r.category,
+      amount: Number(r.amount),
+      date: r.date,
+      propertyId: r.property_id,
+      vehicleId: r.vehicle_id,
+      notes: r.notes,
+    }));
+
+    const vehicles = (
+      db
+        .prepare(
+          'SELECT id, name, license_plate, fuel_type, initial_odometer, purchase_year, notes FROM vehicles ORDER BY name ASC',
+        )
+        .all() as {
+        id: string;
+        name: string;
+        license_plate: string;
+        fuel_type: string;
+        initial_odometer: number;
+        purchase_year: number;
+        notes: string;
+      }[]
+    ).map((r) => ({
+      id: r.id,
+      ownerId: accountId,
+      name: r.name,
+      licensePlate: r.license_plate,
+      fuelType: r.fuel_type,
+      initialOdometer: Number(r.initial_odometer),
+      purchaseYear: Number(r.purchase_year),
+      notes: r.notes,
+    }));
+
+    const fuelLogs = (
+      db
+        .prepare(
+          'SELECT id, vehicle_id, date, odometer, amount, liters, notes FROM fuel_logs ORDER BY date DESC, odometer DESC',
+        )
+        .all() as {
+        id: string;
+        vehicle_id: string;
+        date: string;
+        odometer: number;
+        amount: number;
+        liters: number;
+        notes: string;
+      }[]
+    ).map((r) => ({
+      id: r.id,
+      ownerId: accountId,
+      vehicleId: r.vehicle_id,
+      date: r.date,
+      odometer: Number(r.odometer),
+      amount: Number(r.amount),
+      liters: Number(r.liters),
+      notes: r.notes,
+    }));
+
+    return {
+      profile,
+      persons,
+      properties,
+      incomeSources,
+      incomeEntries,
+      savingsProducts,
+      savingsReturns,
+      expenseDefinitions,
+      expenseEntries,
+      vehicles,
+      fuelLogs,
+    };
+  });
+}
+
+async function startServer() {
+  const app = express();
+  app.disable('x-powered-by');
+  app.use(express.json({ limit: '10mb' }));
+
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'same-origin');
+    next();
+  });
+
+  // --- AUTH ROUTES ---
+  app.get('/api/auth/status', (_req, res) => {
+    try {
+      res.json(getAuthStatus());
+    } catch {
+      res.status(500).json({ error: 'Kon serverstatus niet laden.' });
+    }
+  });
+
+  app.post('/api/auth/register', async (req, res) => {
+    try {
+      const { username: rawUser, displayName: rawDisplay, password: rawPass } = req.body ?? {};
+      const userCheck = validateUsername(rawUser);
+      if (!userCheck.ok) {
+        res.status(400).json({ error: userCheck.error });
+        return;
+      }
+      const passCheck = validatePassword(rawPass);
+      if (!passCheck.ok) {
+        res.status(400).json({ error: passCheck.error });
+        return;
+      }
+
+      const displayName = cleanStr(rawDisplay, 80) || userCheck.username;
+      const existing = findAccountByUsername(userCheck.username);
+      if (existing) {
+        res.status(409).json({ error: 'Deze gebruikersnaam bestaat al. Kies een andere naam.' });
+        return;
+      }
+
+      const passwordHash = await hashPassword(passCheck.password);
+      const account = createAccount(userCheck.username, displayName, passwordHash);
+      const { rawToken, tokenHash } = generateSessionToken();
+      createSession(account.id, tokenHash);
+
+      res.status(201).json({ token: rawToken, account });
+    } catch {
+      res.status(500).json({ error: 'Account aanmaken mislukt.' });
+    }
+  });
+
+  app.post('/api/auth/login', async (req, res) => {
+    try {
+      const { username: rawUser, password: rawPass } = req.body ?? {};
+      const userCheck = validateUsername(rawUser);
+      if (!userCheck.ok || typeof rawPass !== 'string' || !rawPass) {
+        res.status(400).json({ error: 'Ongeldige gebruikersnaam of wachtwoord.' });
+        return;
+      }
+
+      const rateKey = `${req.ip || 'local'}:${userCheck.username}`;
+      if (!checkLoginRateLimit(rateKey)) {
+        res.status(429).json({ error: 'Te veel mislukte pogingen. Probeer over 15 minuten opnieuw.' });
+        return;
+      }
+
+      const record = findAccountByUsername(userCheck.username);
+      if (!record) {
+        recordFailedLogin(rateKey);
+        res.status(401).json({ error: 'Ongeldige gebruikersnaam of wachtwoord.' });
+        return;
+      }
+
+      const valid = await verifyPassword(rawPass, record.passwordHash);
+      if (!valid) {
+        recordFailedLogin(rateKey);
+        res.status(401).json({ error: 'Ongeldige gebruikersnaam of wachtwoord.' });
+        return;
+      }
+
+      clearFailedLogin(rateKey);
+      const { rawToken, tokenHash } = generateSessionToken();
+      createSession(record.id, tokenHash);
+
+      res.json({
+        token: rawToken,
+        account: {
+          id: record.id,
+          username: record.username,
+          displayName: record.displayName,
+          createdAt: record.createdAt,
+        },
+      });
+    } catch {
+      res.status(500).json({ error: 'Aanmelden mislukt.' });
+    }
+  });
+
+  app.post('/api/auth/logout', requireAuth, (req: AuthenticatedRequest, res) => {
+    if (req.sessionTokenHash) {
+      deleteSession(req.sessionTokenHash);
+    }
+    res.json({ ok: true });
+  });
+
+  app.get('/api/auth/me', requireAuth, (req: AuthenticatedRequest, res) => {
+    res.json({ account: req.account });
+  });
+
+  app.post('/api/auth/change-password', requireAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      const { currentPassword, newPassword } = req.body ?? {};
+      if (typeof currentPassword !== 'string' || !currentPassword) {
+        res.status(400).json({ error: 'Huidig wachtwoord is verplicht.' });
+        return;
+      }
+      const passCheck = validatePassword(newPassword);
+      if (!passCheck.ok) {
+        res.status(400).json({ error: passCheck.error });
+        return;
+      }
+
+      const record = findAccountById(req.account!.id);
+      if (!record) {
+        res.status(404).json({ error: 'Account niet gevonden.' });
+        return;
+      }
+
+      const ok = await verifyPassword(currentPassword, record.passwordHash);
+      if (!ok) {
+        res.status(401).json({ error: 'Huidig wachtwoord is niet correct.' });
+        return;
+      }
+
+      const newHash = await hashPassword(passCheck.password);
+      updateAccountPassword(record.id, newHash);
+      const { rawToken, tokenHash } = generateSessionToken();
+      createSession(record.id, tokenHash);
+
+      res.json({ token: rawToken, ok: true });
+    } catch {
+      res.status(500).json({ error: 'Wachtwoord wijzigen mislukt.' });
+    }
+  });
+
+  // --- WORKSPACE READ ---
+  app.get('/api/workspace', requireAuth, (req: AuthenticatedRequest, res) => {
+    try {
+      res.json(readFullWorkspace(req.account!.id));
+    } catch {
+      res.status(500).json({ error: 'Kon gegevens niet laden.' });
+    }
+  });
+
+  // --- WORKSPACE INITIALIZE ---
+  app.post('/api/workspace/initialize', requireAuth, (req: AuthenticatedRequest, res) => {
+    try {
+      const mode = req.body?.mode;
+      const accountId = req.account!.id;
+      const now = new Date().toISOString();
+      const today = cleanDate(null);
+
+      withAccountDb(accountId, (db) => {
+        db.exec('BEGIN');
+        try {
+          db.prepare(
+            'INSERT OR REPLACE INTO profile (id, initialized_defaults, initialized_persons, currency, updated_at) VALUES (?, 1, 1, ?, ?)',
+          ).run('main', 'EUR', now);
+
+          if (mode === 'three_properties' || mode === 'with_templates') {
+            const insProp = db.prepare(
+              'INSERT OR IGNORE INTO properties (id, name, property_type, address, estimated_value, financial_regime, monthly_mortgage, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            );
+            insProp.run('prop_hoofdwoning', 'Hoofdwoning', 'hoofdwoning', '', 0, 'Eigen bewoning', 0, '', now, now);
+            insProp.run(
+              'prop_verhuurd',
+              'Verhuurde woning',
+              'verhuurd',
+              '',
+              0,
+              'Particuliere verhuur (geïndexeerde huur)',
+              0,
+              '',
+              now,
+              now,
+            );
+            insProp.run(
+              'prop_tweede',
+              'Tweede verblijf',
+              'tweede_verblijf',
+              '',
+              0,
+              'Eigen gebruik / seizoensverhuur',
+              0,
+              '',
+              now,
+              now,
+            );
+          }
+
+          if (mode === 'with_templates') {
+            const insSource = db.prepare(
+              'INSERT OR IGNORE INTO income_sources (id, property_id, person_id, name, category, default_amount, frequency, active, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)',
+            );
+            insSource.run(
+              'src_huur_verhuurd',
+              'prop_verhuurd',
+              '',
+              'Maandelijkse huur',
+              'huur',
+              950,
+              'maandelijks',
+              'Standaard huurinkomst',
+              now,
+              now,
+            );
+
+            db.prepare(
+              'INSERT OR IGNORE INTO savings_products (id, name, institution, product_type, initial_balance, current_balance, start_date, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            ).run(
+              'sav_boekje',
+              'Gereglementeerd Spaarboekje',
+              '',
+              'spaarboekje',
+              0,
+              0,
+              today,
+              'Basisrente + getrouwheidspremie',
+              now,
+              now,
+            );
+
+            db.prepare(
+              'INSERT OR IGNORE INTO vehicles (id, name, license_plate, fuel_type, initial_odometer, purchase_year, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            ).run('veh_hoofd', 'Gezinswagen', '', 'benzine', 0, new Date().getFullYear(), '', now, now);
+
+            const insExpDef = db.prepare(
+              'INSERT OR IGNORE INTO expense_definitions (id, name, category, default_amount, frequency, property_id, vehicle_id, active, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)',
+            );
+            insExpDef.run('exp_gas', 'Gas voorschot', 'gas', 120, 'maandelijks', 'prop_hoofdwoning', '', '', now, now);
+            insExpDef.run(
+              'exp_elec',
+              'Elektriciteit voorschot',
+              'elektriciteit',
+              110,
+              'maandelijks',
+              'prop_hoofdwoning',
+              '',
+              '',
+              now,
+              now,
+            );
+            insExpDef.run(
+              'exp_autoverz',
+              'Autoverzekering',
+              'verzekering',
+              650,
+              'jaarlijks',
+              '',
+              'veh_hoofd',
+              '',
+              now,
+              now,
+            );
+            insExpDef.run(
+              'exp_rijbel',
+              'Jaarlijkse rijbelasting',
+              'rijbelasting',
+              320,
+              'jaarlijks',
+              '',
+              'veh_hoofd',
+              '',
+              now,
+              now,
+            );
+          }
+
+          db.exec('COMMIT');
+        } catch (err) {
+          db.exec('ROLLBACK');
+          throw err;
+        }
+      });
+
+      res.json(readFullWorkspace(accountId));
+    } catch {
+      res.status(500).json({ error: 'Werkruimte initialiseren mislukt.' });
+    }
+  });
+
+  // --- FULL JSON BACKUP RESTORE (ISOLATED TO LOGGED-IN ACCOUNT DB ONLY) ---
+  app.post('/api/workspace/restore-json', requireAuth, (req: AuthenticatedRequest, res) => {
+    try {
+      const accountId = req.account!.id;
+      const payload = req.body?.backup;
+      const mode = req.body?.mode === 'merge' ? 'merge' : 'replace';
+
+      const data = payload?.data && typeof payload.data === 'object' ? payload.data : payload;
+      if (!data || typeof data !== 'object') {
+        res.status(400).json({ error: 'Ongeldig JSON back-upbestand.' });
+        return;
+      }
+
+      const now = new Date().toISOString();
+      let importedCount = 0;
+
+      withAccountDb(accountId, (db) => {
+        db.exec('BEGIN');
+        try {
+          if (mode === 'replace') {
+            db.exec(`
+              DELETE FROM fuel_logs;
+              DELETE FROM vehicles;
+              DELETE FROM expense_entries;
+              DELETE FROM expense_definitions;
+              DELETE FROM savings_returns;
+              DELETE FROM savings_products;
+              DELETE FROM income_entries;
+              DELETE FROM income_sources;
+              DELETE FROM properties;
+              DELETE FROM persons;
+            `);
+          }
+
+          if (Array.isArray(data.persons)) {
+            const stmt = db.prepare(
+              'INSERT OR REPLACE INTO persons (id, name, role, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
+            );
+            for (const p of data.persons) {
+              const name = cleanStr(p?.name, 80);
+              if (!name) continue;
+              stmt.run(cleanId(p?.id) || makeId('pers'), name, cleanStr(p?.role, 80), cleanStr(p?.notes, 300), now, now);
+              importedCount++;
+            }
+          }
+
+          if (Array.isArray(data.properties)) {
+            const stmt = db.prepare(
+              'INSERT OR REPLACE INTO properties (id, name, property_type, address, estimated_value, financial_regime, monthly_mortgage, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            );
+            for (const p of data.properties) {
+              const name = cleanStr(p?.name, 120);
+              if (!name) continue;
+              stmt.run(
+                cleanId(p?.id) || makeId('prop'),
+                name,
+                cleanEnum(p?.propertyType, VALID_PROPERTY_TYPES, 'overig'),
+                cleanStr(p?.address, 200),
+                cleanNum(p?.estimatedValue, 0, 0, 100000000),
+                cleanStr(p?.financialRegime, 300),
+                cleanNum(p?.monthlyMortgage, 0, 0, 1000000),
+                cleanStr(p?.notes, 500),
+                now,
+                now,
+              );
+              importedCount++;
+            }
+          }
+
+          if (Array.isArray(data.incomeSources)) {
+            const stmt = db.prepare(
+              'INSERT OR REPLACE INTO income_sources (id, property_id, person_id, name, category, default_amount, frequency, active, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            );
+            for (const s of data.incomeSources) {
+              const name = cleanStr(s?.name, 120);
+              if (!name) continue;
+              stmt.run(
+                cleanId(s?.id) || makeId('src'),
+                cleanId(s?.propertyId),
+                cleanId(s?.personId),
+                name,
+                cleanEnum(s?.category, VALID_INCOME_CATEGORIES, 'diverse'),
+                cleanNum(s?.defaultAmount, 0, 0, 10000000),
+                cleanEnum(s?.frequency, VALID_FREQUENCIES, 'maandelijks'),
+                s?.active === false ? 0 : 1,
+                cleanStr(s?.notes, 300),
+                now,
+                now,
+              );
+              importedCount++;
+            }
+          }
+
+          if (Array.isArray(data.incomeEntries)) {
+            const stmt = db.prepare(
+              'INSERT OR REPLACE INTO income_entries (id, property_id, person_id, category, source_id, source_name, amount, date, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            );
+            for (const e of data.incomeEntries) {
+              const sourceName = cleanStr(e?.sourceName, 120);
+              const amount = cleanNum(e?.amount, 0, 0, 10000000);
+              if (!sourceName || amount <= 0) continue;
+              stmt.run(
+                cleanId(e?.id) || makeId('inc'),
+                cleanId(e?.propertyId),
+                cleanId(e?.personId),
+                cleanEnum(e?.category, VALID_INCOME_CATEGORIES, cleanId(e?.propertyId) ? 'huur' : 'diverse'),
+                cleanId(e?.sourceId),
+                sourceName,
+                amount,
+                cleanDate(e?.date),
+                cleanStr(e?.notes, 300),
+                now,
+                now,
+              );
+              importedCount++;
+            }
+          }
+
+          if (Array.isArray(data.savingsProducts)) {
+            const stmt = db.prepare(
+              'INSERT OR REPLACE INTO savings_products (id, name, institution, product_type, initial_balance, current_balance, start_date, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            );
+            for (const p of data.savingsProducts) {
+              const name = cleanStr(p?.name, 120);
+              if (!name) continue;
+              stmt.run(
+                cleanId(p?.id) || makeId('sav'),
+                name,
+                cleanStr(p?.institution, 100),
+                cleanEnum(p?.productType, VALID_SAVINGS_TYPES, 'spaarboekje'),
+                cleanNum(p?.initialBalance, 0, 0, 100000000),
+                cleanNum(p?.currentBalance, 0, 0, 100000000),
+                cleanDate(p?.startDate),
+                cleanStr(p?.notes, 400),
+                now,
+                now,
+              );
+              importedCount++;
+            }
+          }
+
+          if (Array.isArray(data.savingsReturns)) {
+            const stmt = db.prepare(
+              'INSERT OR REPLACE INTO savings_returns (id, product_id, entry_type, year, quarter, date, amount, balance_after, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            );
+            for (const r of data.savingsReturns) {
+              const productId = cleanId(r?.productId);
+              if (!productId) continue;
+              const date = cleanDate(r?.date);
+              stmt.run(
+                cleanId(r?.id) || makeId('ret'),
+                productId,
+                cleanEnum(r?.entryType, VALID_SAVINGS_RETURN_TYPES, 'kwartaalrendement'),
+                Math.round(cleanNum(r?.year, Number(date.slice(0, 4)), 2000, 2100)),
+                Math.round(cleanNum(r?.quarter, 0, 0, 4)),
+                date,
+                cleanNum(r?.amount, 0, -10000000, 10000000),
+                cleanNum(r?.balanceAfter, 0, 0, 100000000),
+                cleanStr(r?.notes, 300),
+                now,
+                now,
+              );
+              importedCount++;
+            }
+          }
+
+          if (Array.isArray(data.expenseDefinitions)) {
+            const stmt = db.prepare(
+              'INSERT OR REPLACE INTO expense_definitions (id, name, category, default_amount, frequency, property_id, vehicle_id, active, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            );
+            for (const d of data.expenseDefinitions) {
+              const name = cleanStr(d?.name, 120);
+              if (!name) continue;
+              stmt.run(
+                cleanId(d?.id) || makeId('expdef'),
+                name,
+                cleanEnum(d?.category, VALID_EXPENSE_CATEGORIES, 'overig'),
+                cleanNum(d?.defaultAmount, 0, -10000000, 10000000),
+                cleanEnum(d?.frequency, VALID_EXPENSE_FREQUENCIES, 'maandelijks'),
+                cleanId(d?.propertyId),
+                cleanId(d?.vehicleId),
+                d?.active === false ? 0 : 1,
+                cleanStr(d?.notes, 300),
+                now,
+                now,
+              );
+              importedCount++;
+            }
+          }
+
+          if (Array.isArray(data.expenseEntries)) {
+            const stmt = db.prepare(
+              'INSERT OR REPLACE INTO expense_entries (id, definition_id, name, category, amount, date, property_id, vehicle_id, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            );
+            for (const e of data.expenseEntries) {
+              const name = cleanStr(e?.name, 120);
+              const amount = cleanNum(e?.amount, 0, -10000000, 10000000);
+              if (!name || amount === 0) continue;
+              stmt.run(
+                cleanId(e?.id) || makeId('exp'),
+                cleanId(e?.definitionId),
+                name,
+                cleanEnum(e?.category, VALID_EXPENSE_CATEGORIES, 'overig'),
+                amount,
+                cleanDate(e?.date),
+                cleanId(e?.propertyId),
+                cleanId(e?.vehicleId),
+                cleanStr(e?.notes, 300),
+                now,
+                now,
+              );
+              importedCount++;
+            }
+          }
+
+          if (Array.isArray(data.vehicles)) {
+            const stmt = db.prepare(
+              'INSERT OR REPLACE INTO vehicles (id, name, license_plate, fuel_type, initial_odometer, purchase_year, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            );
+            for (const v of data.vehicles) {
+              const name = cleanStr(v?.name, 120);
+              if (!name) continue;
+              stmt.run(
+                cleanId(v?.id) || makeId('veh'),
+                name,
+                cleanStr(v?.licensePlate, 30),
+                cleanEnum(v?.fuelType, VALID_FUEL_TYPES, 'benzine'),
+                Math.round(cleanNum(v?.initialOdometer, 0, 0, 5000000)),
+                Math.round(cleanNum(v?.purchaseYear, new Date().getFullYear(), 1950, 2100)),
+                cleanStr(v?.notes, 300),
+                now,
+                now,
+              );
+              importedCount++;
+            }
+          }
+
+          if (Array.isArray(data.fuelLogs)) {
+            const stmt = db.prepare(
+              'INSERT OR REPLACE INTO fuel_logs (id, vehicle_id, date, odometer, amount, liters, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            );
+            for (const f of data.fuelLogs) {
+              const vehicleId = cleanId(f?.vehicleId);
+              const amount = cleanNum(f?.amount, 0, 0, 100000);
+              if (!vehicleId || amount <= 0) continue;
+              stmt.run(
+                cleanId(f?.id) || makeId('fuel'),
+                vehicleId,
+                cleanDate(f?.date),
+                Math.round(cleanNum(f?.odometer, 0, 0, 5000000)),
+                amount,
+                cleanNum(f?.liters, 0, 0, 10000),
+                cleanStr(f?.notes, 300),
+                now,
+                now,
+              );
+              importedCount++;
+            }
+          }
+
+          db.prepare(
+            'INSERT OR REPLACE INTO profile (id, initialized_defaults, initialized_persons, currency, updated_at) VALUES (?, 1, 1, ?, ?)',
+          ).run('main', 'EUR', now);
+
+          db.exec('COMMIT');
+        } catch (err) {
+          db.exec('ROLLBACK');
+          throw err;
+        }
+      });
+
+      res.json({ importedCount, workspace: readFullWorkspace(accountId) });
+    } catch {
+      res.status(500).json({ error: 'Herstellen van JSON back-up mislukt.' });
+    }
+  });
+
+  // --- CRUD ROUTES (ALL STRICTLY SCOPED TO LOGGED-IN ACCOUNT'S ISOLATED DB) ---
+  app.post('/api/workspace/items/:collection', requireAuth, (req: AuthenticatedRequest, res) => {
+    try {
+      const accountId = req.account!.id;
+      const col = req.params.collection;
+      const body = req.body ?? {};
+      const now = new Date().toISOString();
+
+      withAccountDb(accountId, (db) => {
+        switch (col) {
+          case 'persons': {
+            const name = cleanStr(body.name, 80);
+            if (!name) throw new Error('Naam is verplicht.');
+            db.prepare(
+              'INSERT INTO persons (id, name, role, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
+            ).run(makeId('pers'), name, cleanStr(body.role, 80), cleanStr(body.notes, 300), now, now);
+            break;
+          }
+          case 'properties': {
+            const name = cleanStr(body.name, 120);
+            if (!name) throw new Error('Naam is verplicht.');
+            db.prepare(
+              'INSERT INTO properties (id, name, property_type, address, estimated_value, financial_regime, monthly_mortgage, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            ).run(
+              makeId('prop'),
+              name,
+              cleanEnum(body.propertyType, VALID_PROPERTY_TYPES, 'overig'),
+              cleanStr(body.address, 200),
+              cleanNum(body.estimatedValue, 0, 0, 100000000),
+              cleanStr(body.financialRegime, 300),
+              cleanNum(body.monthlyMortgage, 0, 0, 1000000),
+              cleanStr(body.notes, 500),
+              now,
+              now,
+            );
+            break;
+          }
+          case 'incomeSources': {
+            const name = cleanStr(body.name, 120);
+            if (!name) throw new Error('Naam is verplicht.');
+            db.prepare(
+              'INSERT INTO income_sources (id, property_id, person_id, name, category, default_amount, frequency, active, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            ).run(
+              makeId('src'),
+              cleanId(body.propertyId),
+              cleanId(body.personId),
+              name,
+              cleanEnum(body.category, VALID_INCOME_CATEGORIES, 'diverse'),
+              cleanNum(body.defaultAmount, 0, 0, 10000000),
+              cleanEnum(body.frequency, VALID_FREQUENCIES, 'maandelijks'),
+              body.active === false ? 0 : 1,
+              cleanStr(body.notes, 300),
+              now,
+              now,
+            );
+            break;
+          }
+          case 'incomeEntries': {
+            const sourceName = cleanStr(body.sourceName, 120);
+            const amount = cleanNum(body.amount, 0, 0, 10000000);
+            if (!sourceName || amount <= 0) throw new Error('Omschrijving en positief bedrag zijn verplicht.');
+            db.prepare(
+              'INSERT INTO income_entries (id, property_id, person_id, category, source_id, source_name, amount, date, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            ).run(
+              makeId('inc'),
+              cleanId(body.propertyId),
+              cleanId(body.personId),
+              cleanEnum(body.category, VALID_INCOME_CATEGORIES, cleanId(body.propertyId) ? 'huur' : 'diverse'),
+              cleanId(body.sourceId),
+              sourceName,
+              amount,
+              cleanDate(body.date),
+              cleanStr(body.notes, 300),
+              now,
+              now,
+            );
+            break;
+          }
+          case 'savingsProducts': {
+            const name = cleanStr(body.name, 120);
+            if (!name) throw new Error('Naam is verplicht.');
+            db.prepare(
+              'INSERT INTO savings_products (id, name, institution, product_type, initial_balance, current_balance, start_date, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            ).run(
+              makeId('sav'),
+              name,
+              cleanStr(body.institution, 100),
+              cleanEnum(body.productType, VALID_SAVINGS_TYPES, 'spaarboekje'),
+              cleanNum(body.initialBalance, 0, 0, 100000000),
+              cleanNum(body.currentBalance, 0, 0, 100000000),
+              cleanDate(body.startDate),
+              cleanStr(body.notes, 400),
+              now,
+              now,
+            );
+            break;
+          }
+          case 'savingsReturns': {
+            const productId = cleanId(body.productId);
+            if (!productId) throw new Error('Spaarproduct is verplicht.');
+            const date = cleanDate(body.date);
+            const balanceAfter = cleanNum(body.balanceAfter, 0, 0, 100000000);
+            db.exec('BEGIN');
+            try {
+              db.prepare(
+                'INSERT INTO savings_returns (id, product_id, entry_type, year, quarter, date, amount, balance_after, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+              ).run(
+                makeId('ret'),
+                productId,
+                cleanEnum(body.entryType, VALID_SAVINGS_RETURN_TYPES, 'kwartaalrendement'),
+                Math.round(cleanNum(body.year, Number(date.slice(0, 4)), 2000, 2100)),
+                Math.round(cleanNum(body.quarter, 0, 0, 4)),
+                date,
+                cleanNum(body.amount, 0, -10000000, 10000000),
+                balanceAfter,
+                cleanStr(body.notes, 300),
+                now,
+                now,
+              );
+              if (body.updateProductBalance !== false) {
+                db.prepare('UPDATE savings_products SET current_balance = ?, updated_at = ? WHERE id = ?').run(
+                  balanceAfter,
+                  now,
+                  productId,
+                );
+              }
+              db.exec('COMMIT');
+            } catch (e) {
+              db.exec('ROLLBACK');
+              throw e;
+            }
+            break;
+          }
+          case 'expenseDefinitions': {
+            const name = cleanStr(body.name, 120);
+            if (!name) throw new Error('Naam is verplicht.');
+            db.prepare(
+              'INSERT INTO expense_definitions (id, name, category, default_amount, frequency, property_id, vehicle_id, active, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            ).run(
+              makeId('expdef'),
+              name,
+              cleanEnum(body.category, VALID_EXPENSE_CATEGORIES, 'overig'),
+              cleanNum(body.defaultAmount, 0, -10000000, 10000000),
+              cleanEnum(body.frequency, VALID_EXPENSE_FREQUENCIES, 'maandelijks'),
+              cleanId(body.propertyId),
+              cleanId(body.vehicleId),
+              body.active === false ? 0 : 1,
+              cleanStr(body.notes, 300),
+              now,
+              now,
+            );
+            break;
+          }
+          case 'expenseEntries': {
+            const name = cleanStr(body.name, 120);
+            const amount = cleanNum(body.amount, 0, -10000000, 10000000);
+            if (!name || amount === 0) throw new Error('Omschrijving en bedrag ongelijk aan 0 zijn verplicht.');
+            db.prepare(
+              'INSERT INTO expense_entries (id, definition_id, name, category, amount, date, property_id, vehicle_id, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            ).run(
+              makeId('exp'),
+              cleanId(body.definitionId),
+              name,
+              cleanEnum(body.category, VALID_EXPENSE_CATEGORIES, 'overig'),
+              amount,
+              cleanDate(body.date),
+              cleanId(body.propertyId),
+              cleanId(body.vehicleId),
+              cleanStr(body.notes, 300),
+              now,
+              now,
+            );
+            break;
+          }
+          case 'vehicles': {
+            const name = cleanStr(body.name, 120);
+            if (!name) throw new Error('Naam is verplicht.');
+            db.prepare(
+              'INSERT INTO vehicles (id, name, license_plate, fuel_type, initial_odometer, purchase_year, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            ).run(
+              makeId('veh'),
+              name,
+              cleanStr(body.licensePlate, 30),
+              cleanEnum(body.fuelType, VALID_FUEL_TYPES, 'benzine'),
+              Math.round(cleanNum(body.initialOdometer, 0, 0, 5000000)),
+              Math.round(cleanNum(body.purchaseYear, new Date().getFullYear(), 1950, 2100)),
+              cleanStr(body.notes, 300),
+              now,
+              now,
+            );
+            break;
+          }
+          case 'fuelLogs': {
+            const vehicleId = cleanId(body.vehicleId);
+            const amount = cleanNum(body.amount, 0, 0, 100000);
+            if (!vehicleId || amount <= 0) throw new Error('Auto en positief tankbedrag zijn verplicht.');
+            db.prepare(
+              'INSERT INTO fuel_logs (id, vehicle_id, date, odometer, amount, liters, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            ).run(
+              makeId('fuel'),
+              vehicleId,
+              cleanDate(body.date),
+              Math.round(cleanNum(body.odometer, 0, 0, 5000000)),
+              amount,
+              cleanNum(body.liters, 0, 0, 10000),
+              cleanStr(body.notes, 300),
+              now,
+              now,
+            );
+            break;
+          }
+          default:
+            throw new Error('Onbekende verzameling.');
+        }
+      });
+
+      res.status(201).json(readFullWorkspace(accountId));
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Opslaan mislukt.' });
+    }
+  });
+
+  app.put('/api/workspace/items/:collection/:id', requireAuth, (req: AuthenticatedRequest, res) => {
+    try {
+      const accountId = req.account!.id;
+      const col = req.params.collection;
+      const id = cleanId(req.params.id);
+      if (!id) {
+        res.status(400).json({ error: 'Ongeldig ID.' });
+        return;
+      }
+      const body = req.body ?? {};
+      const now = new Date().toISOString();
+
+      withAccountDb(accountId, (db) => {
+        switch (col) {
+          case 'persons': {
+            const name = cleanStr(body.name, 80);
+            if (!name) throw new Error('Naam is verplicht.');
+            db.prepare('UPDATE persons SET name = ?, role = ?, notes = ?, updated_at = ? WHERE id = ?').run(
+              name,
+              cleanStr(body.role, 80),
+              cleanStr(body.notes, 300),
+              now,
+              id,
+            );
+            break;
+          }
+          case 'properties': {
+            const name = cleanStr(body.name, 120);
+            if (!name) throw new Error('Naam is verplicht.');
+            db.prepare(
+              'UPDATE properties SET name = ?, property_type = ?, address = ?, estimated_value = ?, financial_regime = ?, monthly_mortgage = ?, notes = ?, updated_at = ? WHERE id = ?',
+            ).run(
+              name,
+              cleanEnum(body.propertyType, VALID_PROPERTY_TYPES, 'overig'),
+              cleanStr(body.address, 200),
+              cleanNum(body.estimatedValue, 0, 0, 100000000),
+              cleanStr(body.financialRegime, 300),
+              cleanNum(body.monthlyMortgage, 0, 0, 1000000),
+              cleanStr(body.notes, 500),
+              now,
+              id,
+            );
+            break;
+          }
+          case 'incomeSources': {
+            const name = cleanStr(body.name, 120);
+            if (!name) throw new Error('Naam is verplicht.');
+            db.prepare(
+              'UPDATE income_sources SET property_id = ?, person_id = ?, name = ?, category = ?, default_amount = ?, frequency = ?, active = ?, notes = ?, updated_at = ? WHERE id = ?',
+            ).run(
+              cleanId(body.propertyId),
+              cleanId(body.personId),
+              name,
+              cleanEnum(body.category, VALID_INCOME_CATEGORIES, 'diverse'),
+              cleanNum(body.defaultAmount, 0, 0, 10000000),
+              cleanEnum(body.frequency, VALID_FREQUENCIES, 'maandelijks'),
+              body.active === false ? 0 : 1,
+              cleanStr(body.notes, 300),
+              now,
+              id,
+            );
+            break;
+          }
+          case 'incomeEntries': {
+            const sourceName = cleanStr(body.sourceName, 120);
+            const amount = cleanNum(body.amount, 0, 0, 10000000);
+            if (!sourceName || amount <= 0) throw new Error('Omschrijving en positief bedrag zijn verplicht.');
+            db.prepare(
+              'UPDATE income_entries SET property_id = ?, person_id = ?, category = ?, source_id = ?, source_name = ?, amount = ?, date = ?, notes = ?, updated_at = ? WHERE id = ?',
+            ).run(
+              cleanId(body.propertyId),
+              cleanId(body.personId),
+              cleanEnum(body.category, VALID_INCOME_CATEGORIES, cleanId(body.propertyId) ? 'huur' : 'diverse'),
+              cleanId(body.sourceId),
+              sourceName,
+              amount,
+              cleanDate(body.date),
+              cleanStr(body.notes, 300),
+              now,
+              id,
+            );
+            break;
+          }
+          case 'savingsProducts': {
+            const name = cleanStr(body.name, 120);
+            if (!name) throw new Error('Naam is verplicht.');
+            db.prepare(
+              'UPDATE savings_products SET name = ?, institution = ?, product_type = ?, initial_balance = ?, current_balance = ?, start_date = ?, notes = ?, updated_at = ? WHERE id = ?',
+            ).run(
+              name,
+              cleanStr(body.institution, 100),
+              cleanEnum(body.productType, VALID_SAVINGS_TYPES, 'spaarboekje'),
+              cleanNum(body.initialBalance, 0, 0, 100000000),
+              cleanNum(body.currentBalance, 0, 0, 100000000),
+              cleanDate(body.startDate),
+              cleanStr(body.notes, 400),
+              now,
+              id,
+            );
+            break;
+          }
+          case 'savingsReturns': {
+            const productId = cleanId(body.productId);
+            if (!productId) throw new Error('Spaarproduct is verplicht.');
+            const date = cleanDate(body.date);
+            const balanceAfter = cleanNum(body.balanceAfter, 0, 0, 100000000);
+            db.exec('BEGIN');
+            try {
+              db.prepare(
+                'UPDATE savings_returns SET product_id = ?, entry_type = ?, year = ?, quarter = ?, date = ?, amount = ?, balance_after = ?, notes = ?, updated_at = ? WHERE id = ?',
+              ).run(
+                productId,
+                cleanEnum(body.entryType, VALID_SAVINGS_RETURN_TYPES, 'kwartaalrendement'),
+                Math.round(cleanNum(body.year, Number(date.slice(0, 4)), 2000, 2100)),
+                Math.round(cleanNum(body.quarter, 0, 0, 4)),
+                date,
+                cleanNum(body.amount, 0, -10000000, 10000000),
+                balanceAfter,
+                cleanStr(body.notes, 300),
+                now,
+                id,
+              );
+              if (body.updateProductBalance === true) {
+                db.prepare('UPDATE savings_products SET current_balance = ?, updated_at = ? WHERE id = ?').run(
+                  balanceAfter,
+                  now,
+                  productId,
+                );
+              }
+              db.exec('COMMIT');
+            } catch (e) {
+              db.exec('ROLLBACK');
+              throw e;
+            }
+            break;
+          }
+          case 'expenseDefinitions': {
+            const name = cleanStr(body.name, 120);
+            if (!name) throw new Error('Naam is verplicht.');
+            db.prepare(
+              'UPDATE expense_definitions SET name = ?, category = ?, default_amount = ?, frequency = ?, property_id = ?, vehicle_id = ?, active = ?, notes = ?, updated_at = ? WHERE id = ?',
+            ).run(
+              name,
+              cleanEnum(body.category, VALID_EXPENSE_CATEGORIES, 'overig'),
+              cleanNum(body.defaultAmount, 0, -10000000, 10000000),
+              cleanEnum(body.frequency, VALID_EXPENSE_FREQUENCIES, 'maandelijks'),
+              cleanId(body.propertyId),
+              cleanId(body.vehicleId),
+              body.active === false ? 0 : 1,
+              cleanStr(body.notes, 300),
+              now,
+              id,
+            );
+            break;
+          }
+          case 'expenseEntries': {
+            const name = cleanStr(body.name, 120);
+            const amount = cleanNum(body.amount, 0, -10000000, 10000000);
+            if (!name || amount === 0) throw new Error('Omschrijving en bedrag ongelijk aan 0 zijn verplicht.');
+            db.prepare(
+              'UPDATE expense_entries SET definition_id = ?, name = ?, category = ?, amount = ?, date = ?, property_id = ?, vehicle_id = ?, notes = ?, updated_at = ? WHERE id = ?',
+            ).run(
+              cleanId(body.definitionId),
+              name,
+              cleanEnum(body.category, VALID_EXPENSE_CATEGORIES, 'overig'),
+              amount,
+              cleanDate(body.date),
+              cleanId(body.propertyId),
+              cleanId(body.vehicleId),
+              cleanStr(body.notes, 300),
+              now,
+              id,
+            );
+            break;
+          }
+          case 'vehicles': {
+            const name = cleanStr(body.name, 120);
+            if (!name) throw new Error('Naam is verplicht.');
+            db.prepare(
+              'UPDATE vehicles SET name = ?, license_plate = ?, fuel_type = ?, initial_odometer = ?, purchase_year = ?, notes = ?, updated_at = ? WHERE id = ?',
+            ).run(
+              name,
+              cleanStr(body.licensePlate, 30),
+              cleanEnum(body.fuelType, VALID_FUEL_TYPES, 'benzine'),
+              Math.round(cleanNum(body.initialOdometer, 0, 0, 5000000)),
+              Math.round(cleanNum(body.purchaseYear, new Date().getFullYear(), 1950, 2100)),
+              cleanStr(body.notes, 300),
+              now,
+              id,
+            );
+            break;
+          }
+          case 'fuelLogs': {
+            const vehicleId = cleanId(body.vehicleId);
+            const amount = cleanNum(body.amount, 0, 0, 100000);
+            if (!vehicleId || amount <= 0) throw new Error('Auto en positief tankbedrag zijn verplicht.');
+            db.prepare(
+              'UPDATE fuel_logs SET vehicle_id = ?, date = ?, odometer = ?, amount = ?, liters = ?, notes = ?, updated_at = ? WHERE id = ?',
+            ).run(
+              vehicleId,
+              cleanDate(body.date),
+              Math.round(cleanNum(body.odometer, 0, 0, 5000000)),
+              amount,
+              cleanNum(body.liters, 0, 0, 10000),
+              cleanStr(body.notes, 300),
+              now,
+              id,
+            );
+            break;
+          }
+          default:
+            throw new Error('Onbekende verzameling.');
+        }
+      });
+
+      res.json(readFullWorkspace(accountId));
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Bijwerken mislukt.' });
+    }
+  });
+
+  app.delete('/api/workspace/items/:collection/:id', requireAuth, (req: AuthenticatedRequest, res) => {
+    try {
+      const accountId = req.account!.id;
+      const col = req.params.collection;
+      const id = cleanId(req.params.id);
+      if (!id) {
+        res.status(400).json({ error: 'Ongeldig ID.' });
+        return;
+      }
+
+      withAccountDb(accountId, (db) => {
+        db.exec('BEGIN');
+        try {
+          switch (col) {
+            case 'persons':
+              db.prepare("UPDATE income_sources SET person_id = '' WHERE person_id = ?").run(id);
+              db.prepare("UPDATE income_entries SET person_id = '' WHERE person_id = ?").run(id);
+              db.prepare('DELETE FROM persons WHERE id = ?').run(id);
+              break;
+            case 'properties':
+              db.prepare('DELETE FROM income_sources WHERE property_id = ?').run(id);
+              db.prepare('DELETE FROM income_entries WHERE property_id = ?').run(id);
+              db.prepare("UPDATE expense_definitions SET property_id = '' WHERE property_id = ?").run(id);
+              db.prepare("UPDATE expense_entries SET property_id = '' WHERE property_id = ?").run(id);
+              db.prepare('DELETE FROM properties WHERE id = ?').run(id);
+              break;
+            case 'incomeSources':
+              db.prepare('DELETE FROM income_sources WHERE id = ?').run(id);
+              break;
+            case 'incomeEntries':
+              db.prepare('DELETE FROM income_entries WHERE id = ?').run(id);
+              break;
+            case 'savingsProducts':
+              db.prepare('DELETE FROM savings_returns WHERE product_id = ?').run(id);
+              db.prepare('DELETE FROM savings_products WHERE id = ?').run(id);
+              break;
+            case 'savingsReturns':
+              db.prepare('DELETE FROM savings_returns WHERE id = ?').run(id);
+              break;
+            case 'expenseDefinitions':
+              db.prepare('DELETE FROM expense_definitions WHERE id = ?').run(id);
+              break;
+            case 'expenseEntries':
+              db.prepare('DELETE FROM expense_entries WHERE id = ?').run(id);
+              break;
+            case 'vehicles':
+              db.prepare('DELETE FROM fuel_logs WHERE vehicle_id = ?').run(id);
+              db.prepare("UPDATE expense_definitions SET vehicle_id = '' WHERE vehicle_id = ?").run(id);
+              db.prepare("UPDATE expense_entries SET vehicle_id = '' WHERE vehicle_id = ?").run(id);
+              db.prepare('DELETE FROM vehicles WHERE id = ?').run(id);
+              break;
+            case 'fuelLogs':
+              db.prepare('DELETE FROM fuel_logs WHERE id = ?').run(id);
+              break;
+            default:
+              throw new Error('Onbekende verzameling.');
+          }
+          db.exec('COMMIT');
+        } catch (err) {
+          db.exec('ROLLBACK');
+          throw err;
+        }
+      });
+
+      res.json(readFullWorkspace(accountId));
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Verwijderen mislukt.' });
+    }
+  });
+
+  app.post('/api/workspace/bulk/:collection', requireAuth, (req: AuthenticatedRequest, res) => {
+    try {
+      const accountId = req.account!.id;
+      const col = req.params.collection;
+      const entries = Array.isArray(req.body?.entries) ? req.body.entries : [];
+      const updateBalances = req.body?.updateBalances === true;
+      const now = new Date().toISOString();
+
+      withAccountDb(accountId, (db) => {
+        db.exec('BEGIN');
+        try {
+          if (col === 'incomeEntries') {
+            const stmt = db.prepare(
+              'INSERT INTO income_entries (id, property_id, person_id, category, source_id, source_name, amount, date, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            );
+            for (const e of entries) {
+              const sourceName = cleanStr(e?.sourceName, 120);
+              const amount = cleanNum(e?.amount, 0, 0, 10000000);
+              if (!sourceName || amount <= 0) continue;
+              stmt.run(
+                makeId('inc'),
+                cleanId(e?.propertyId),
+                cleanId(e?.personId),
+                cleanEnum(e?.category, VALID_INCOME_CATEGORIES, cleanId(e?.propertyId) ? 'huur' : 'diverse'),
+                cleanId(e?.sourceId),
+                sourceName,
+                amount,
+                cleanDate(e?.date),
+                cleanStr(e?.notes, 300),
+                now,
+                now,
+              );
+            }
+          } else if (col === 'savingsReturns') {
+            const stmt = db.prepare(
+              'INSERT INTO savings_returns (id, product_id, entry_type, year, quarter, date, amount, balance_after, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            );
+            const latestByProduct = new Map<string, { date: string; balanceAfter: number }>();
+            for (const r of entries) {
+              const productId = cleanId(r?.productId);
+              if (!productId) continue;
+              const date = cleanDate(r?.date);
+              const balanceAfter = cleanNum(r?.balanceAfter, 0, 0, 100000000);
+              stmt.run(
+                makeId('ret'),
+                productId,
+                cleanEnum(r?.entryType, VALID_SAVINGS_RETURN_TYPES, 'kwartaalrendement'),
+                Math.round(cleanNum(r?.year, Number(date.slice(0, 4)), 2000, 2100)),
+                Math.round(cleanNum(r?.quarter, 0, 0, 4)),
+                date,
+                cleanNum(r?.amount, 0, -10000000, 10000000),
+                balanceAfter,
+                cleanStr(r?.notes, 300),
+                now,
+                now,
+              );
+              const prev = latestByProduct.get(productId);
+              if (!prev || date >= prev.date) {
+                latestByProduct.set(productId, { date, balanceAfter });
+              }
+            }
+            if (updateBalances) {
+              const upd = db.prepare('UPDATE savings_products SET current_balance = ?, updated_at = ? WHERE id = ?');
+              for (const [productId, info] of latestByProduct.entries()) {
+                upd.run(info.balanceAfter, now, productId);
+              }
+            }
+          } else if (col === 'expenseEntries') {
+            const stmt = db.prepare(
+              'INSERT INTO expense_entries (id, definition_id, name, category, amount, date, property_id, vehicle_id, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            );
+            for (const e of entries) {
+              const name = cleanStr(e?.name, 120);
+              const amount = cleanNum(e?.amount, 0, -10000000, 10000000);
+              if (!name || amount === 0) continue;
+              stmt.run(
+                makeId('exp'),
+                cleanId(e?.definitionId),
+                name,
+                cleanEnum(e?.category, VALID_EXPENSE_CATEGORIES, 'overig'),
+                amount,
+                cleanDate(e?.date),
+                cleanId(e?.propertyId),
+                cleanId(e?.vehicleId),
+                cleanStr(e?.notes, 300),
+                now,
+                now,
+              );
+            }
+          } else if (col === 'fuelLogs') {
+            const stmt = db.prepare(
+              'INSERT INTO fuel_logs (id, vehicle_id, date, odometer, amount, liters, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            );
+            for (const f of entries) {
+              const vehicleId = cleanId(f?.vehicleId);
+              const amount = cleanNum(f?.amount, 0, 0, 100000);
+              if (!vehicleId || amount <= 0) continue;
+              stmt.run(
+                makeId('fuel'),
+                vehicleId,
+                cleanDate(f?.date),
+                Math.round(cleanNum(f?.odometer, 0, 0, 5000000)),
+                amount,
+                cleanNum(f?.liters, 0, 0, 10000),
+                cleanStr(f?.notes, 300),
+                now,
+                now,
+              );
+            }
+          } else {
+            throw new Error('Onbekende verzameling.');
+          }
+          db.exec('COMMIT');
+        } catch (err) {
+          db.exec('ROLLBACK');
+          throw err;
+        }
+      });
+
+      res.status(201).json(readFullWorkspace(accountId));
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Bulk-import mislukt.' });
+    }
+  });
+
+  // --- FRONTEND SERVING (VITE DEV MIDDLEWARE OR STATIC DIST IN PRODUCTION / DOCKER) ---
+  const isProd = process.env.NODE_ENV === 'production';
+  const distDir = path.resolve(process.cwd(), 'dist');
+
+  if (!isProd) {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    app.use(express.static(distDir));
+    app.get('*', (req, res, next) => {
+      if (req.path.startsWith('/api/')) {
+        next();
+        return;
+      }
+      const indexFile = path.join(distDir, 'index.html');
+      if (fs.existsSync(indexFile)) {
+        res.sendFile(indexFile);
+      } else {
+        res.status(404).send('Build ontbreekt. Voer eerst npm run build uit.');
+      }
+    });
+  }
+
+  const port = Number(process.env.PORT) || 3000;
+  app.listen(port, '0.0.0.0', () => {
+    console.log(`VermogenBeheer server actief op http://0.0.0.0:${port}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Server opstartfout:', err);
+  process.exit(1);
+});

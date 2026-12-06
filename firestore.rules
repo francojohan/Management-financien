@@ -1,0 +1,453 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core hardened primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isVerified() && request.auth.uid == userId;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isOptionalId(id) {
+      return id is string && (id == '' || isValidId(id));
+    }
+
+    function isValidDateStr(d) {
+      return d is string && d.size() == 10 && d.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isValidOwnerAndTimestampsCreate(data, userId) {
+      return data.ownerId is string
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.createdAt is timestamp
+        && data.createdAt == request.time
+        && data.updatedAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isImmutableMetaPreserved() {
+      return incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+    }
+
+    function userProfileExists(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId));
+    }
+
+    function personExists(userId, personId) {
+      return exists(/databases/$(database)/documents/users/$(userId)/persons/$(personId));
+    }
+
+    function propertyExists(userId, propId) {
+      return exists(/databases/$(database)/documents/users/$(userId)/properties/$(propId));
+    }
+
+    function savingsProductExists(userId, prodId) {
+      return exists(/databases/$(database)/documents/users/$(userId)/savingsProducts/$(prodId));
+    }
+
+    function vehicleExists(userId, vehId) {
+      return exists(/databases/$(database)/documents/users/$(userId)/vehicles/$(vehId));
+    }
+
+    function isValidIncomeCategory(cat) {
+      return cat is string && cat in ['loon', 'pensioen', 'onderhoudsgeld', 'uitkering_kinderbijslag', 'dividend_rente', 'diverse', 'huur', 'seizoensverhuur', 'energie', 'parking_garage', 'subsidie_premie', 'overig'];
+    }
+
+    // Validation Blueprints (isValid[Entity])
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['ownerId', 'initializedDefaults', 'currency', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'initializedDefaults', 'initializedPersons', 'currency', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid
+        && data.initializedDefaults is bool
+        && (!('initializedPersons' in data) || data.initializedPersons is bool)
+        && data.currency is string && data.currency == 'EUR'
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPerson(data, userId) {
+      return data.keys().hasAll(['ownerId', 'name', 'role', 'notes', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'name', 'role', 'notes', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.role is string && data.role.size() <= 80
+        && data.notes is string && data.notes.size() <= 300
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProperty(data, userId) {
+      return data.keys().hasAll(['ownerId', 'name', 'propertyType', 'address', 'estimatedValue', 'financialRegime', 'monthlyMortgage', 'notes', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'name', 'propertyType', 'address', 'estimatedValue', 'financialRegime', 'monthlyMortgage', 'notes', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.propertyType is string && data.propertyType in ['hoofdwoning', 'verhuurd', 'tweede_verblijf', 'overig']
+        && data.address is string && data.address.size() <= 200
+        && data.estimatedValue is number && data.estimatedValue >= 0 && data.estimatedValue <= 100000000
+        && data.financialRegime is string && data.financialRegime.size() <= 300
+        && data.monthlyMortgage is number && data.monthlyMortgage >= 0 && data.monthlyMortgage <= 1000000
+        && data.notes is string && data.notes.size() <= 500
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidIncomeSource(data, userId) {
+      return data.keys().hasAll(['ownerId', 'propertyId', 'personId', 'name', 'category', 'defaultAmount', 'frequency', 'active', 'notes', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'propertyId', 'personId', 'name', 'category', 'defaultAmount', 'frequency', 'active', 'notes', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid
+        && isOptionalId(data.propertyId)
+        && isOptionalId(data.personId)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && isValidIncomeCategory(data.category)
+        && data.defaultAmount is number && data.defaultAmount >= 0 && data.defaultAmount <= 10000000
+        && data.frequency is string && data.frequency in ['maandelijks', 'driemaandelijks', 'jaarlijks', 'eenmalig']
+        && data.active is bool
+        && data.notes is string && data.notes.size() <= 300
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidIncomeEntry(data, userId) {
+      return data.keys().hasAll(['ownerId', 'propertyId', 'personId', 'category', 'sourceId', 'sourceName', 'amount', 'date', 'notes', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'propertyId', 'personId', 'category', 'sourceId', 'sourceName', 'amount', 'date', 'notes', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid
+        && isOptionalId(data.propertyId)
+        && isOptionalId(data.personId)
+        && isValidIncomeCategory(data.category)
+        && isOptionalId(data.sourceId)
+        && data.sourceName is string && data.sourceName.size() >= 1 && data.sourceName.size() <= 120
+        && data.amount is number && data.amount > 0 && data.amount <= 10000000
+        && isValidDateStr(data.date)
+        && data.notes is string && data.notes.size() <= 300
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSavingsProduct(data, userId) {
+      return data.keys().hasAll(['ownerId', 'name', 'institution', 'productType', 'initialBalance', 'currentBalance', 'startDate', 'notes', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'name', 'institution', 'productType', 'initialBalance', 'currentBalance', 'startDate', 'notes', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.institution is string && data.institution.size() <= 100
+        && data.productType is string && data.productType in ['spaarboekje', 'termijnrekening', 'pensioensparen', 'belegging', 'overig']
+        && data.initialBalance is number && data.initialBalance >= 0 && data.initialBalance <= 100000000
+        && data.currentBalance is number && data.currentBalance >= 0 && data.currentBalance <= 100000000
+        && isValidDateStr(data.startDate)
+        && data.notes is string && data.notes.size() <= 400
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSavingsReturn(data, userId) {
+      return data.keys().hasAll(['ownerId', 'productId', 'entryType', 'year', 'quarter', 'date', 'amount', 'balanceAfter', 'notes', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'productId', 'entryType', 'year', 'quarter', 'date', 'amount', 'balanceAfter', 'notes', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid
+        && isValidId(data.productId)
+        && data.entryType is string && data.entryType in ['kwartaalrendement', 'jaarafrekening', 'storting', 'opname']
+        && data.year is number && data.year >= 2000 && data.year <= 2100
+        && data.quarter is number && data.quarter >= 0 && data.quarter <= 4
+        && isValidDateStr(data.date)
+        && data.amount is number && data.amount >= -10000000 && data.amount <= 10000000
+        && data.balanceAfter is number && data.balanceAfter >= 0 && data.balanceAfter <= 100000000
+        && data.notes is string && data.notes.size() <= 300
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidExpenseDefinition(data, userId) {
+      return data.keys().hasAll(['ownerId', 'name', 'category', 'defaultAmount', 'frequency', 'propertyId', 'vehicleId', 'active', 'notes', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'name', 'category', 'defaultAmount', 'frequency', 'propertyId', 'vehicleId', 'active', 'notes', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.category is string && data.category in ['gas', 'elektriciteit', 'water', 'internet_telecom', 'verzekering', 'rijbelasting', 'onderhoud', 'herstelling', 'belasting_ki', 'overig']
+        && data.defaultAmount is number && data.defaultAmount >= -10000000 && data.defaultAmount <= 10000000
+        && data.frequency is string && data.frequency in ['maandelijks', 'driemaandelijks', 'jaarlijks', 'variabel']
+        && isOptionalId(data.propertyId)
+        && isOptionalId(data.vehicleId)
+        && data.active is bool
+        && data.notes is string && data.notes.size() <= 300
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidExpenseEntry(data, userId) {
+      return data.keys().hasAll(['ownerId', 'definitionId', 'name', 'category', 'amount', 'date', 'propertyId', 'vehicleId', 'notes', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'definitionId', 'name', 'category', 'amount', 'date', 'propertyId', 'vehicleId', 'notes', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid
+        && isOptionalId(data.definitionId)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.category is string && data.category in ['gas', 'elektriciteit', 'water', 'internet_telecom', 'verzekering', 'rijbelasting', 'onderhoud', 'herstelling', 'belasting_ki', 'overig']
+        && data.amount is number && data.amount >= -10000000 && data.amount <= 10000000 && data.amount != 0
+        && isValidDateStr(data.date)
+        && isOptionalId(data.propertyId)
+        && isOptionalId(data.vehicleId)
+        && data.notes is string && data.notes.size() <= 300
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidVehicle(data, userId) {
+      return data.keys().hasAll(['ownerId', 'name', 'licensePlate', 'fuelType', 'initialOdometer', 'purchaseYear', 'notes', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'name', 'licensePlate', 'fuelType', 'initialOdometer', 'purchaseYear', 'notes', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.licensePlate is string && data.licensePlate.size() <= 30
+        && data.fuelType is string && data.fuelType in ['benzine', 'diesel', 'hybride', 'elektrisch', 'lpg_cng']
+        && data.initialOdometer is number && data.initialOdometer >= 0 && data.initialOdometer <= 5000000
+        && data.purchaseYear is number && data.purchaseYear >= 1950 && data.purchaseYear <= 2100
+        && data.notes is string && data.notes.size() <= 300
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFuelLog(data, userId) {
+      return data.keys().hasAll(['ownerId', 'vehicleId', 'date', 'odometer', 'amount', 'liters', 'notes', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'vehicleId', 'date', 'odometer', 'amount', 'liters', 'notes', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid
+        && isValidId(data.vehicleId)
+        && isValidDateStr(data.date)
+        && data.odometer is number && data.odometer >= 0 && data.odometer <= 5000000
+        && data.amount is number && data.amount > 0 && data.amount <= 100000
+        && data.liters is number && data.liters >= 0 && data.liters <= 10000
+        && data.notes is string && data.notes.size() <= 300
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // 1. User Profile
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && isValidOwnerAndTimestampsCreate(incoming(), userId);
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && isImmutableMetaPreserved()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['initializedDefaults', 'initializedPersons', 'currency', 'updatedAt']);
+      allow delete: if false;
+
+      // 1b. Household Members (Persons)
+      match /persons/{personId} {
+        allow get: if isValidId(userId) && isValidId(personId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId) && isValidId(personId)
+          && isValidPerson(incoming(), userId)
+          && isValidOwnerAndTimestampsCreate(incoming(), userId)
+          && (userProfileExists(userId) || existsAfter(/databases/$(database)/documents/users/$(userId)));
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId) && isValidId(personId)
+          && isValidPerson(incoming(), userId)
+          && isImmutableMetaPreserved()
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'role', 'notes', 'updatedAt']);
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(personId) && existing().ownerId == request.auth.uid;
+      }
+
+      // 2. Real Estate Properties
+      match /properties/{propertyId} {
+        allow get: if isValidId(userId) && isValidId(propertyId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId) && isValidId(propertyId)
+          && isValidProperty(incoming(), userId)
+          && isValidOwnerAndTimestampsCreate(incoming(), userId)
+          && (userProfileExists(userId) || existsAfter(/databases/$(database)/documents/users/$(userId)));
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId) && isValidId(propertyId)
+          && isValidProperty(incoming(), userId)
+          && isImmutableMetaPreserved()
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'propertyType', 'address', 'estimatedValue', 'financialRegime', 'monthlyMortgage', 'notes', 'updatedAt']);
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(propertyId) && existing().ownerId == request.auth.uid;
+      }
+
+      // 3. Reusable Income Sources (General, per Person, or per Property)
+      match /incomeSources/{sourceId} {
+        allow get: if isValidId(userId) && isValidId(sourceId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId) && isValidId(sourceId)
+          && isValidIncomeSource(incoming(), userId)
+          && isValidOwnerAndTimestampsCreate(incoming(), userId)
+          && (userProfileExists(userId) || existsAfter(/databases/$(database)/documents/users/$(userId)))
+          && (incoming().propertyId == '' || propertyExists(userId, incoming().propertyId) || existsAfter(/databases/$(database)/documents/users/$(userId)/properties/$(incoming().propertyId)))
+          && (incoming().personId == '' || personExists(userId, incoming().personId) || existsAfter(/databases/$(database)/documents/users/$(userId)/persons/$(incoming().personId)));
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId) && isValidId(sourceId)
+          && isValidIncomeSource(incoming(), userId)
+          && isImmutableMetaPreserved()
+          && incoming().diff(existing()).affectedKeys().hasOnly(['propertyId', 'personId', 'name', 'category', 'defaultAmount', 'frequency', 'active', 'notes', 'updatedAt'])
+          && (incoming().propertyId == '' || propertyExists(userId, incoming().propertyId))
+          && (incoming().personId == '' || personExists(userId, incoming().personId));
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(sourceId) && existing().ownerId == request.auth.uid;
+      }
+
+      // 4. Recorded Income Entries
+      match /incomeEntries/{entryId} {
+        allow get: if isValidId(userId) && isValidId(entryId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId) && isValidId(entryId)
+          && isValidIncomeEntry(incoming(), userId)
+          && isValidOwnerAndTimestampsCreate(incoming(), userId)
+          && (userProfileExists(userId) || existsAfter(/databases/$(database)/documents/users/$(userId)))
+          && (incoming().propertyId == '' || propertyExists(userId, incoming().propertyId) || existsAfter(/databases/$(database)/documents/users/$(userId)/properties/$(incoming().propertyId)))
+          && (incoming().personId == '' || personExists(userId, incoming().personId) || existsAfter(/databases/$(database)/documents/users/$(userId)/persons/$(incoming().personId)));
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId) && isValidId(entryId)
+          && isValidIncomeEntry(incoming(), userId)
+          && isImmutableMetaPreserved()
+          && incoming().diff(existing()).affectedKeys().hasOnly(['propertyId', 'personId', 'category', 'sourceId', 'sourceName', 'amount', 'date', 'notes', 'updatedAt'])
+          && (incoming().propertyId == '' || propertyExists(userId, incoming().propertyId))
+          && (incoming().personId == '' || personExists(userId, incoming().personId));
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(entryId) && existing().ownerId == request.auth.uid;
+      }
+
+      // 5. Savings Products
+      match /savingsProducts/{productId} {
+        allow get: if isValidId(userId) && isValidId(productId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId) && isValidId(productId)
+          && isValidSavingsProduct(incoming(), userId)
+          && isValidOwnerAndTimestampsCreate(incoming(), userId)
+          && (userProfileExists(userId) || existsAfter(/databases/$(database)/documents/users/$(userId)));
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId) && isValidId(productId)
+          && isValidSavingsProduct(incoming(), userId)
+          && isImmutableMetaPreserved()
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'institution', 'productType', 'initialBalance', 'currentBalance', 'startDate', 'notes', 'updatedAt']);
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(productId) && existing().ownerId == request.auth.uid;
+      }
+
+      // 6. Savings Quarterly Returns & Annual Settlements
+      match /savingsReturns/{returnId} {
+        allow get: if isValidId(userId) && isValidId(returnId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId) && isValidId(returnId)
+          && isValidSavingsReturn(incoming(), userId)
+          && isValidOwnerAndTimestampsCreate(incoming(), userId)
+          && (userProfileExists(userId) || existsAfter(/databases/$(database)/documents/users/$(userId)))
+          && (savingsProductExists(userId, incoming().productId) || existsAfter(/databases/$(database)/documents/users/$(userId)/savingsProducts/$(incoming().productId)));
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId) && isValidId(returnId)
+          && isValidSavingsReturn(incoming(), userId)
+          && isImmutableMetaPreserved()
+          && incoming().diff(existing()).affectedKeys().hasOnly(['productId', 'entryType', 'year', 'quarter', 'date', 'amount', 'balanceAfter', 'notes', 'updatedAt'])
+          && savingsProductExists(userId, incoming().productId);
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(returnId) && existing().ownerId == request.auth.uid;
+      }
+
+      // 7. Definable Fixed Expense Templates
+      match /expenseDefinitions/{defId} {
+        allow get: if isValidId(userId) && isValidId(defId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId) && isValidId(defId)
+          && isValidExpenseDefinition(incoming(), userId)
+          && isValidOwnerAndTimestampsCreate(incoming(), userId)
+          && (userProfileExists(userId) || existsAfter(/databases/$(database)/documents/users/$(userId)))
+          && (incoming().propertyId == '' || propertyExists(userId, incoming().propertyId) || existsAfter(/databases/$(database)/documents/users/$(userId)/properties/$(incoming().propertyId)))
+          && (incoming().vehicleId == '' || vehicleExists(userId, incoming().vehicleId) || existsAfter(/databases/$(database)/documents/users/$(userId)/vehicles/$(incoming().vehicleId)));
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId) && isValidId(defId)
+          && isValidExpenseDefinition(incoming(), userId)
+          && isImmutableMetaPreserved()
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'defaultAmount', 'frequency', 'propertyId', 'vehicleId', 'active', 'notes', 'updatedAt'])
+          && (incoming().propertyId == '' || propertyExists(userId, incoming().propertyId))
+          && (incoming().vehicleId == '' || vehicleExists(userId, incoming().vehicleId));
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(defId) && existing().ownerId == request.auth.uid;
+      }
+
+      // 8. Date-based Fixed Expense Entries
+      match /expenseEntries/{entryId} {
+        allow get: if isValidId(userId) && isValidId(entryId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId) && isValidId(entryId)
+          && isValidExpenseEntry(incoming(), userId)
+          && isValidOwnerAndTimestampsCreate(incoming(), userId)
+          && (userProfileExists(userId) || existsAfter(/databases/$(database)/documents/users/$(userId)))
+          && (incoming().propertyId == '' || propertyExists(userId, incoming().propertyId) || existsAfter(/databases/$(database)/documents/users/$(userId)/properties/$(incoming().propertyId)))
+          && (incoming().vehicleId == '' || vehicleExists(userId, incoming().vehicleId) || existsAfter(/databases/$(database)/documents/users/$(userId)/vehicles/$(incoming().vehicleId)));
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId) && isValidId(entryId)
+          && isValidExpenseEntry(incoming(), userId)
+          && isImmutableMetaPreserved()
+          && incoming().diff(existing()).affectedKeys().hasOnly(['definitionId', 'name', 'category', 'amount', 'date', 'propertyId', 'vehicleId', 'notes', 'updatedAt'])
+          && (incoming().propertyId == '' || propertyExists(userId, incoming().propertyId))
+          && (incoming().vehicleId == '' || vehicleExists(userId, incoming().vehicleId));
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(entryId) && existing().ownerId == request.auth.uid;
+      }
+
+      // 9. Vehicles
+      match /vehicles/{vehicleId} {
+        allow get: if isValidId(userId) && isValidId(vehicleId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId) && isValidId(vehicleId)
+          && isValidVehicle(incoming(), userId)
+          && isValidOwnerAndTimestampsCreate(incoming(), userId)
+          && (userProfileExists(userId) || existsAfter(/databases/$(database)/documents/users/$(userId)));
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId) && isValidId(vehicleId)
+          && isValidVehicle(incoming(), userId)
+          && isImmutableMetaPreserved()
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'licensePlate', 'fuelType', 'initialOdometer', 'purchaseYear', 'notes', 'updatedAt']);
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(vehicleId) && existing().ownerId == request.auth.uid;
+      }
+
+      // 10. Vehicle Fuel Logs
+      match /fuelLogs/{logId} {
+        allow get: if isValidId(userId) && isValidId(logId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId) && isValidId(logId)
+          && isValidFuelLog(incoming(), userId)
+          && isValidOwnerAndTimestampsCreate(incoming(), userId)
+          && (userProfileExists(userId) || existsAfter(/databases/$(database)/documents/users/$(userId)))
+          && (vehicleExists(userId, incoming().vehicleId) || existsAfter(/databases/$(database)/documents/users/$(userId)/vehicles/$(incoming().vehicleId)));
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId) && isValidId(logId)
+          && isValidFuelLog(incoming(), userId)
+          && isImmutableMetaPreserved()
+          && incoming().diff(existing()).affectedKeys().hasOnly(['vehicleId', 'date', 'odometer', 'amount', 'liters', 'notes', 'updatedAt'])
+          && vehicleExists(userId, incoming().vehicleId);
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(logId) && existing().ownerId == request.auth.uid;
+      }
+    }
+  }
+}

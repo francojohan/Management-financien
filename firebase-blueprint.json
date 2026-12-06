@@ -1,0 +1,243 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "User workspace settings and initialization state.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "initializedDefaults": { "type": "boolean" },
+        "initializedPersons": { "type": "boolean" },
+        "currency": { "type": "string", "enum": ["EUR"], "maxLength": 10 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "initializedDefaults", "currency", "createdAt", "updatedAt"]
+    },
+    "Person": {
+      "title": "Person",
+      "description": "Household member (e.g. Sylvia, Johan, Jasper) to attribute income sources and entries.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "role": { "type": "string", "maxLength": 80 },
+        "notes": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "role", "notes", "createdAt", "updatedAt"]
+    },
+    "Property": {
+      "title": "Property",
+      "description": "Real estate asset with individual financial regime.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "propertyType": { "type": "string", "enum": ["hoofdwoning", "verhuurd", "tweede_verblijf", "overig"] },
+        "address": { "type": "string", "maxLength": 200 },
+        "estimatedValue": { "type": "number" },
+        "financialRegime": { "type": "string", "maxLength": 300 },
+        "monthlyMortgage": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "propertyType", "address", "estimatedValue", "financialRegime", "monthlyMortgage", "notes", "createdAt", "updatedAt"]
+    },
+    "IncomeSource": {
+      "title": "IncomeSource",
+      "description": "Reusable recurring income source definition per household member and/or property.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "propertyId": { "type": "string", "maxLength": 128 },
+        "personId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "category": { "type": "string", "enum": ["loon", "pensioen", "onderhoudsgeld", "uitkering_kinderbijslag", "dividend_rente", "diverse", "huur", "seizoensverhuur", "energie", "parking_garage", "subsidie_premie", "overig"] },
+        "defaultAmount": { "type": "number" },
+        "frequency": { "type": "string", "enum": ["maandelijks", "driemaandelijks", "jaarlijks", "eenmalig"] },
+        "active": { "type": "boolean" },
+        "notes": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "propertyId", "personId", "name", "category", "defaultAmount", "frequency", "active", "notes", "createdAt", "updatedAt"]
+    },
+    "IncomeEntry": {
+      "title": "IncomeEntry",
+      "description": "Recorded periodic or one-time income entry per household member, category, and optional property.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "propertyId": { "type": "string", "maxLength": 128 },
+        "personId": { "type": "string", "maxLength": 128 },
+        "category": { "type": "string", "enum": ["loon", "pensioen", "onderhoudsgeld", "uitkering_kinderbijslag", "dividend_rente", "diverse", "huur", "seizoensverhuur", "energie", "parking_garage", "subsidie_premie", "overig"] },
+        "sourceId": { "type": "string", "maxLength": 128 },
+        "sourceName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "amount": { "type": "number" },
+        "date": { "type": "string", "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "notes": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "propertyId", "personId", "category", "sourceId", "sourceName", "amount", "date", "notes", "createdAt", "updatedAt"]
+    },
+    "SavingsProduct": {
+      "title": "SavingsProduct",
+      "description": "Savings account, term deposit, or pension savings product.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "institution": { "type": "string", "maxLength": 100 },
+        "productType": { "type": "string", "enum": ["spaarboekje", "termijnrekening", "pensioensparen", "belegging", "overig"] },
+        "initialBalance": { "type": "number" },
+        "currentBalance": { "type": "number" },
+        "startDate": { "type": "string", "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "notes": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "institution", "productType", "initialBalance", "currentBalance", "startDate", "notes", "createdAt", "updatedAt"]
+    },
+    "SavingsReturn": {
+      "title": "SavingsReturn",
+      "description": "Quarterly return, annual settlement, deposit, or withdrawal on a savings product.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "productId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "entryType": { "type": "string", "enum": ["kwartaalrendement", "jaarafrekening", "storting", "opname"] },
+        "year": { "type": "number" },
+        "quarter": { "type": "number" },
+        "date": { "type": "string", "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "amount": { "type": "number" },
+        "balanceAfter": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "productId", "entryType", "year", "quarter", "date", "amount", "balanceAfter", "notes", "createdAt", "updatedAt"]
+    },
+    "ExpenseDefinition": {
+      "title": "ExpenseDefinition",
+      "description": "Definable fixed expense template (gas, electricity, insurance, road tax, maintenance, etc.).",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "category": { "type": "string", "enum": ["gas", "elektriciteit", "water", "internet_telecom", "verzekering", "rijbelasting", "onderhoud", "herstelling", "belasting_ki", "overig"] },
+        "defaultAmount": { "type": "number" },
+        "frequency": { "type": "string", "enum": ["maandelijks", "driemaandelijks", "jaarlijks", "variabel"] },
+        "propertyId": { "type": "string", "maxLength": 128 },
+        "vehicleId": { "type": "string", "maxLength": 128 },
+        "active": { "type": "boolean" },
+        "notes": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "category", "defaultAmount", "frequency", "propertyId", "vehicleId", "active", "notes", "createdAt", "updatedAt"]
+    },
+    "ExpenseEntry": {
+      "title": "ExpenseEntry",
+      "description": "Date-based recorded fixed expense, optionally linked to a property or vehicle.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "definitionId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "category": { "type": "string", "enum": ["gas", "elektriciteit", "water", "internet_telecom", "verzekering", "rijbelasting", "onderhoud", "herstelling", "belasting_ki", "overig"] },
+        "amount": { "type": "number" },
+        "date": { "type": "string", "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "propertyId": { "type": "string", "maxLength": 128 },
+        "vehicleId": { "type": "string", "maxLength": 128 },
+        "notes": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "definitionId", "name", "category", "amount", "date", "propertyId", "vehicleId", "notes", "createdAt", "updatedAt"]
+    },
+    "Vehicle": {
+      "title": "Vehicle",
+      "description": "Vehicle tracked for fuel consumption and total annual/per-km cost.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "licensePlate": { "type": "string", "maxLength": 30 },
+        "fuelType": { "type": "string", "enum": ["benzine", "diesel", "hybride", "elektrisch", "lpg_cng"] },
+        "initialOdometer": { "type": "number" },
+        "purchaseYear": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "licensePlate", "fuelType", "initialOdometer", "purchaseYear", "notes", "createdAt", "updatedAt"]
+    },
+    "FuelLog": {
+      "title": "FuelLog",
+      "description": "Fuel refill entry with date, odometer reading, cost, and optional liters.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "vehicleId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "date": { "type": "string", "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "odometer": { "type": "number" },
+        "amount": { "type": "number" },
+        "liters": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "vehicleId", "date", "odometer", "amount", "liters", "notes", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User workspace initialization and preferences."
+    },
+    "/users/{userId}/persons/{personId}": {
+      "schema": { "$ref": "#/entities/Person" },
+      "description": "Household members (e.g. Sylvia, Johan, Jasper)."
+    },
+    "/users/{userId}/properties/{propertyId}": {
+      "schema": { "$ref": "#/entities/Property" },
+      "description": "Real estate properties owned by the user."
+    },
+    "/users/{userId}/incomeSources/{sourceId}": {
+      "schema": { "$ref": "#/entities/IncomeSource" },
+      "description": "Reusable income source templates per person and/or property."
+    },
+    "/users/{userId}/incomeEntries/{entryId}": {
+      "schema": { "$ref": "#/entities/IncomeEntry" },
+      "description": "Recorded income transactions per person, category, and optional property."
+    },
+    "/users/{userId}/savingsProducts/{productId}": {
+      "schema": { "$ref": "#/entities/SavingsProduct" },
+      "description": "Savings accounts, term deposits, and pension savings."
+    },
+    "/users/{userId}/savingsReturns/{returnId}": {
+      "schema": { "$ref": "#/entities/SavingsReturn" },
+      "description": "Quarterly returns, annual settlements, deposits, and withdrawals."
+    },
+    "/users/{userId}/expenseDefinitions/{defId}": {
+      "schema": { "$ref": "#/entities/ExpenseDefinition" },
+      "description": "Definable fixed expense templates."
+    },
+    "/users/{userId}/expenseEntries/{entryId}": {
+      "schema": { "$ref": "#/entities/ExpenseEntry" },
+      "description": "Date-based fixed expense entries."
+    },
+    "/users/{userId}/vehicles/{vehicleId}": {
+      "schema": { "$ref": "#/entities/Vehicle" },
+      "description": "User vehicles for fuel and cost tracking."
+    },
+    "/users/{userId}/fuelLogs/{logId}": {
+      "schema": { "$ref": "#/entities/FuelLog" },
+      "description": "Fuel cost and odometer records per vehicle."
+    }
+  }
+}
