@@ -19,6 +19,7 @@ export interface ActualRecurringCandidate {
   amount: number;
   frequency: 'maandelijks' | 'driemaandelijks' | 'jaarlijks';
   monthsSeen: number;
+  fromSchedule?: boolean;
 }
 
 export interface ActualParsedTransaction {

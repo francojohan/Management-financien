@@ -720,47 +720,99 @@ export function ActualBudgetImportPanel() {
 
           {/* Detected Recurring Sources & Fixed Expenses */}
           {result.recurringCandidates.length > 0 && (
-            <div className="p-3.5 rounded-lg bg-emerald-50/50 border border-emerald-200 space-y-2">
-              <div className="flex items-center gap-1.5 text-xs font-semibold text-emerald-950">
-                <Repeat className="w-4 h-4 text-emerald-600" />
-                <span>
-                  2. Gedetecteerde vaste inkomstenbronnen & vaste uitgaven (≥ 2 maanden)
-                </span>
+            <div className="p-3.5 rounded-lg bg-emerald-50/50 border border-emerald-200 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-emerald-950">
+                  <Repeat className="w-4 h-4 text-emerald-600" />
+                  <span>
+                    2. Vaste inkomstenbronnen & vaste uitgaven (uit schema&apos;s &amp; patronen)
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSelectedRecurringIds(new Set(result.recurringCandidates.map((r) => r.id)))
+                    }
+                    className="px-2 py-1 text-[11px] font-medium text-emerald-800 bg-white border border-emerald-200 rounded hover:bg-emerald-100"
+                  >
+                    Alles selecteren
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedRecurringIds(new Set())}
+                    className="px-2 py-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-200 rounded hover:bg-slate-100"
+                  >
+                    Niets selecteren
+                  </button>
+                </div>
               </div>
-              <div className="flex flex-wrap gap-2">
-                {result.recurringCandidates.map((rec) => {
-                  const checked = selectedRecurringIds.has(rec.id);
-                  return (
-                    <label
-                      key={rec.id}
-                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs cursor-pointer ${
-                        checked
-                          ? 'bg-white border-emerald-400 text-slate-900'
-                          : 'bg-white/60 border-slate-200 text-slate-500'
-                      }`}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={(e) => {
-                          setSelectedRecurringIds((prev) => {
-                            const next = new Set(prev);
-                            if (e.target.checked) next.add(rec.id);
-                            else next.delete(rec.id);
-                            return next;
-                          });
-                        }}
-                        className="rounded border-slate-300"
-                      />
-                      <span className="font-medium">{rec.name}</span>
-                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">
-                        {rec.kind === 'income_source' ? 'Inkomstenbron' : 'Vaste uitgave'}
-                      </span>
-                      <span className="text-slate-600">~{formatEUR(rec.amount)}/mnd</span>
-                    </label>
-                  );
-                })}
-              </div>
+
+              {(
+                [
+                  {
+                    kind: 'income_source' as const,
+                    title: 'Inkomstenbronnen',
+                  },
+                  {
+                    kind: 'expense_definition' as const,
+                    title: 'Vaste uitgaven',
+                  },
+                ] as const
+              ).map((group) => {
+                const items = result.recurringCandidates.filter((r) => r.kind === group.kind);
+                if (items.length === 0) return null;
+                return (
+                  <div key={group.kind} className="space-y-1.5">
+                    <div className="text-[11px] font-semibold text-slate-700">
+                      {group.title} ({items.length})
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {items.map((rec) => {
+                        const checked = selectedRecurringIds.has(rec.id);
+                        return (
+                          <label
+                            key={rec.id}
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs cursor-pointer ${
+                              checked
+                                ? 'bg-white border-emerald-400 text-slate-900'
+                                : 'bg-white/60 border-slate-200 text-slate-500'
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={(e) => {
+                                setSelectedRecurringIds((prev) => {
+                                  const next = new Set(prev);
+                                  if (e.target.checked) next.add(rec.id);
+                                  else next.delete(rec.id);
+                                  return next;
+                                });
+                              }}
+                              className="rounded border-slate-300"
+                            />
+                            <span className="font-medium">{rec.name}</span>
+                            {rec.fromSchedule && (
+                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-indigo-700">
+                                Uit Actual-schema
+                              </span>
+                            )}
+                            <span className="text-slate-600">
+                              {formatEUR(rec.amount)} /{' '}
+                              {rec.frequency === 'jaarlijks'
+                                ? 'jr'
+                                : rec.frequency === 'driemaandelijks'
+                                  ? 'kw'
+                                  : 'mnd'}
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           )}
 

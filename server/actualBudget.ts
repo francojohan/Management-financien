@@ -28,6 +28,7 @@ export interface ActualRecurringCandidate {
   amount: number;
   frequency: 'maandelijks' | 'driemaandelijks' | 'jaarlijks';
   monthsSeen: number;
+  fromSchedule?: boolean;
 }
 
 export interface ActualParsedTransaction {
@@ -572,21 +573,153 @@ export function parseActualBudgetZip(zipBuffer: Buffer): ActualBudgetParseResult
         b.date.localeCompare(a.date),
       );
 
-      const recurringCandidates: ActualRecurringCandidate[] = Array.from(
+      // Parse Actual Budget schedules + rules for exact monthly/yearly recurring amounts (e.g. rent, salary)
+      const scheduleCandidates: ActualRecurringCandidate[] = [];
+      if (tables.has('schedules') && tables.has('rules')) {
+        try {
+          const schedRows = db
+            .prepare(
+              `SELECT s.id, s.name, s.rule, s.completed, r.conditions, r.actions
+               FROM schedules s
+               JOIN rules r ON s.rule = r.id
+               WHERE COALESCE(s.tombstone, 0) = 0
+                 AND COALESCE(s.completed, 0) = 0
+                 AND COALESCE(r.tombstone, 0) = 0`,
+            )
+            .all() as {
+            id: string;
+            name: string | null;
+            rule: string;
+            completed: number;
+            conditions: string | null;
+            actions: string | null;
+          }[];
+
+          for (const sr of schedRows) {
+            let conditions: Array<{ field?: string; op?: string; value?: unknown }> = [];
+            let actions: Array<{ op?: string; field?: string; value?: unknown }> = [];
+            try {
+              if (sr.conditions) conditions = JSON.parse(sr.conditions);
+              if (sr.actions) actions = JSON.parse(sr.actions);
+            } catch {
+              continue;
+            }
+
+            let rawAmountCents: number | null = null;
+            let payeeId = '';
+            let catId = '';
+            let freq: 'maandelijks' | 'driemaandelijks' | 'jaarlijks' = 'maandelijks';
+
+            for (const c of conditions) {
+              if (c.field === 'amount') {
+                if (typeof c.value === 'number' && Number.isFinite(c.value)) {
+                  rawAmountCents = c.value;
+                } else if (
+                  c.value &&
+                  typeof c.value === 'object' &&
+                  'num1' in c.value &&
+                  typeof (c.value as { num1?: unknown }).num1 === 'number'
+                ) {
+                  const v = c.value as { num1: number; num2?: number };
+                  rawAmountCents =
+                    typeof v.num2 === 'number' ? Math.round((v.num1 + v.num2) / 2) : v.num1;
+                }
+              } else if (
+                (c.field === 'description' || c.field === 'payee') &&
+                typeof c.value === 'string'
+              ) {
+                payeeId = c.value;
+              } else if (c.field === 'category' && typeof c.value === 'string') {
+                catId = c.value;
+              } else if (c.field === 'date' && c.value && typeof c.value === 'object') {
+                const dv = c.value as { frequency?: string; interval?: number };
+                const interval = typeof dv.interval === 'number' ? dv.interval : 1;
+                if (dv.frequency === 'yearly') {
+                  freq = 'jaarlijks';
+                } else if (dv.frequency === 'monthly' && interval === 3) {
+                  freq = 'driemaandelijks';
+                } else {
+                  freq = 'maandelijks';
+                }
+              }
+            }
+
+            for (const a of actions) {
+              if (a.op === 'set' && a.field === 'category' && typeof a.value === 'string') {
+                catId = a.value;
+              } else if (
+                a.op === 'set' &&
+                (a.field === 'payee' || a.field === 'description') &&
+                typeof a.value === 'string'
+              ) {
+                payeeId = a.value;
+              } else if (
+                a.op === 'set' &&
+                a.field === 'amount' &&
+                typeof a.value === 'number' &&
+                Number.isFinite(a.value)
+              ) {
+                rawAmountCents = a.value;
+              }
+            }
+
+            if (rawAmountCents === null || rawAmountCents === 0) continue;
+
+            const payeeName = (payeeId && payeeMap.get(payeeId)) || '';
+            const catInfo = catId ? categoryMap.get(catId) : undefined;
+            const catName = catInfo?.name || '';
+            const grpName = catInfo?.groupName || '';
+            const isIncome = rawAmountCents > 0 || Boolean(catInfo?.isIncome);
+            const absEur = Math.round(Math.abs(rawAmountCents)) / 100;
+            const displayName = (sr.name || payeeName || catName || 'Gepland schema').trim();
+
+            const mappedCategory = isIncome
+              ? mapIncomeCategory(catName, grpName, payeeName || displayName).category
+              : mapExpenseCategory(catName, grpName, payeeName || displayName).category;
+
+            scheduleCandidates.push({
+              id: `sched_${crypto.createHash('sha256').update(sr.id).digest('hex').slice(0, 16)}`,
+              kind: isIncome ? 'income_source' : 'expense_definition',
+              name: displayName.slice(0, 120),
+              category: mappedCategory,
+              amount: absEur,
+              frequency: freq,
+              monthsSeen: 12,
+              fromSchedule: true,
+            });
+          }
+        } catch {
+          // ignore schedule parsing failures
+        }
+      }
+
+      const detectedCandidates: ActualRecurringCandidate[] = Array.from(
         recurringTracker.entries(),
       )
         .filter(([, r]) => r.months.size >= 2)
         .map(([key, r]) => ({
-          id: `rec_${Buffer.from(key).toString('hex').slice(0, 16)}`,
+          id: `rec_${crypto.createHash('sha256').update(key).digest('hex').slice(0, 16)}`,
           kind: r.kind,
           name: r.name.slice(0, 120),
           category: r.category,
           amount: Math.round((r.totalAmount / r.count) * 100) / 100,
           frequency: 'maandelijks' as const,
           monthsSeen: r.months.size,
+          fromSchedule: false,
         }))
         .sort((a, b) => b.monthsSeen - a.monthsSeen || b.amount - a.amount)
         .slice(0, 30);
+
+      // Merge schedules first, then detected candidates that don't duplicate schedule names
+      const seenCandidateKeys = new Set(
+        scheduleCandidates.map((s) => `${s.kind}__${s.name.toLowerCase()}`),
+      );
+      const recurringCandidates: ActualRecurringCandidate[] = [
+        ...scheduleCandidates,
+        ...detectedCandidates.filter(
+          (d) => !seenCandidateKeys.has(`${d.kind}__${d.name.toLowerCase()}`),
+        ),
+      ].slice(0, 40);
 
       return {
         budgetName,
