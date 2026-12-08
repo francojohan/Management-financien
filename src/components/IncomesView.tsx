@@ -24,6 +24,7 @@ import {
   Person,
 } from '../types/finance';
 import { Modal } from './Modal';
+import { NumericInput } from './NumericInput';
 
 type ScopeFilter = 'ALL' | 'ALGEMEEN' | 'VASTGOED';
 
@@ -1127,15 +1128,12 @@ export function IncomesView() {
               <label className="block text-xs font-medium text-slate-700 mb-1">
                 Standaardbedrag (€) *
               </label>
-              <input
-                type="number"
+              <NumericInput
                 required
-                min="0"
+                min={0}
                 step="0.01"
                 value={sourceForm.defaultAmount}
-                onChange={(e) =>
-                  setSourceForm({ ...sourceForm, defaultAmount: Number(e.target.value) || 0 })
-                }
+                onValueChange={(v) => setSourceForm({ ...sourceForm, defaultAmount: v })}
                 className="w-full px-3 py-2 text-sm font-num border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900/15"
               />
             </div>

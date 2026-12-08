@@ -28,6 +28,7 @@ import {
   VEHICLE_EXPENSE_CATEGORIES,
 } from '../types/finance';
 import { Modal } from './Modal';
+import { NumericInput } from './NumericInput';
 
 const EMPTY_VEHICLE: VehicleInput = {
   name: '',
@@ -844,15 +845,12 @@ export function VehiclesView() {
               <label className="block text-xs font-medium text-slate-700 mb-1">
                 Kilometerstand (km) *
               </label>
-              <input
-                type="number"
+              <NumericInput
                 required
-                min="0"
+                min={0}
                 step="1"
                 value={fuelForm.odometer}
-                onChange={(e) =>
-                  setFuelForm({ ...fuelForm, odometer: Number(e.target.value) || 0 })
-                }
+                onValueChange={(val) => setFuelForm({ ...fuelForm, odometer: val })}
                 className="w-full px-3 py-2 text-sm font-num border border-slate-300 rounded-lg"
               />
             </div>

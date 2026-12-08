@@ -24,6 +24,7 @@ import {
   SavingsReturnType,
 } from '../types/finance';
 import { Modal } from './Modal';
+import { NumericInput } from './NumericInput';
 import { WealthGrowthChart } from './WealthGrowthChart';
 
 const EMPTY_PRODUCT: SavingsProductInput = {
@@ -1054,14 +1055,12 @@ export function SavingsView() {
               <label className="block text-xs font-medium text-slate-700 mb-1">
                 Beginsaldo (€) *
               </label>
-              <input
-                type="number"
+              <NumericInput
                 required
-                min="0"
+                min={0}
                 step="0.01"
                 value={productForm.initialBalance}
-                onChange={(e) => {
-                  const val = Number(e.target.value) || 0;
+                onValueChange={(val) => {
                   setProductForm((prev) => ({
                     ...prev,
                     initialBalance: val,
@@ -1075,14 +1074,13 @@ export function SavingsView() {
               <label className="block text-xs font-medium text-slate-700 mb-1">
                 Huidig saldo (€) *
               </label>
-              <input
-                type="number"
+              <NumericInput
                 required
-                min="0"
+                min={0}
                 step="0.01"
                 value={productForm.currentBalance}
-                onChange={(e) =>
-                  setProductForm({ ...productForm, currentBalance: Number(e.target.value) || 0 })
+                onValueChange={(val) =>
+                  setProductForm({ ...productForm, currentBalance: val })
                 }
                 className="w-full px-3 py-2 text-sm font-num border border-slate-300 rounded-lg"
               />

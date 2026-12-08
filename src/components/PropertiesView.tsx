@@ -26,6 +26,7 @@ import {
   PropertyType,
 } from '../types/finance';
 import { Modal } from './Modal';
+import { NumericInput } from './NumericInput';
 
 const EMPTY_PROPERTY: PropertyInput = {
   name: '',
@@ -699,14 +700,11 @@ export function PropertiesView() {
               <label className="block text-xs font-medium text-slate-700 mb-1">
                 Geschatte waarde (€)
               </label>
-              <input
-                type="number"
-                min="0"
+              <NumericInput
+                min={0}
                 step="100"
                 value={propForm.estimatedValue}
-                onChange={(e) =>
-                  setPropForm({ ...propForm, estimatedValue: Number(e.target.value) || 0 })
-                }
+                onValueChange={(v) => setPropForm({ ...propForm, estimatedValue: v })}
                 className="w-full px-3 py-2 text-sm font-num border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900/15"
               />
             </div>
@@ -714,14 +712,11 @@ export function PropertiesView() {
               <label className="block text-xs font-medium text-slate-700 mb-1">
                 Maandelijkse hypotheek / last (€)
               </label>
-              <input
-                type="number"
-                min="0"
+              <NumericInput
+                min={0}
                 step="1"
                 value={propForm.monthlyMortgage}
-                onChange={(e) =>
-                  setPropForm({ ...propForm, monthlyMortgage: Number(e.target.value) || 0 })
-                }
+                onValueChange={(v) => setPropForm({ ...propForm, monthlyMortgage: v })}
                 className="w-full px-3 py-2 text-sm font-num border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900/15"
               />
             </div>

@@ -20,6 +20,7 @@ import {
   YAxis,
 } from 'recharts';
 import { useFinance } from '../context/FinanceContext';
+import { NumericInput } from './NumericInput';
 import { formatEUR } from '../lib/formatters';
 import {
   LifeEventConfig,
@@ -373,12 +374,11 @@ export function AnalysisView() {
               <label className="block text-xs font-medium text-slate-600 mb-1">
                 Liquide startkapitaal (€)
               </label>
-              <input
-                type="number"
+              <NumericInput
                 min={0}
                 step={500}
                 value={initialCapital}
-                onChange={(e) => setInitialCapital(Math.max(0, Number(e.target.value) || 0))}
+                onValueChange={setInitialCapital}
                 className="w-full px-2.5 py-1.5 text-sm border border-slate-300 rounded-lg"
               />
             </div>
@@ -386,11 +386,10 @@ export function AnalysisView() {
               <label className="block text-xs font-medium text-slate-600 mb-1">
                 Maandelijkse inleg (€)
               </label>
-              <input
-                type="number"
+              <NumericInput
                 step={50}
                 value={monthlyContribution}
-                onChange={(e) => setMonthlyContribution(Number(e.target.value) || 0)}
+                onValueChange={setMonthlyContribution}
                 className="w-full px-2.5 py-1.5 text-sm border border-slate-300 rounded-lg"
               />
             </div>
@@ -398,14 +397,11 @@ export function AnalysisView() {
               <label className="block text-xs font-medium text-slate-600 mb-1">
                 Looptijd (jaar)
               </label>
-              <input
-                type="number"
+              <NumericInput
                 min={1}
                 max={50}
                 value={years}
-                onChange={(e) =>
-                  setYears(Math.max(1, Math.min(50, Number(e.target.value) || 1)))
-                }
+                onValueChange={(v) => setYears(Math.max(1, Math.min(50, v)))}
                 className="w-full px-2.5 py-1.5 text-sm border border-slate-300 rounded-lg"
               />
             </div>
@@ -413,12 +409,11 @@ export function AnalysisView() {
               <label className="block text-xs font-medium text-slate-600 mb-1">
                 Doelbedrag (€)
               </label>
-              <input
-                type="number"
+              <NumericInput
                 min={0}
                 step={5000}
                 value={targetAmount}
-                onChange={(e) => setTargetAmount(Math.max(0, Number(e.target.value) || 0))}
+                onValueChange={setTargetAmount}
                 className="w-full px-2.5 py-1.5 text-sm border border-slate-300 rounded-lg"
               />
             </div>
@@ -426,11 +421,10 @@ export function AnalysisView() {
               <label className="block text-xs font-medium text-slate-600 mb-1">
                 Rendement (%/jr)
               </label>
-              <input
-                type="number"
+              <NumericInput
                 step={0.5}
                 value={expectedReturnPct}
-                onChange={(e) => setExpectedReturnPct(Number(e.target.value) || 0)}
+                onValueChange={setExpectedReturnPct}
                 className="w-full px-2.5 py-1.5 text-sm border border-slate-300 rounded-lg"
               />
             </div>
@@ -438,12 +432,11 @@ export function AnalysisView() {
               <label className="block text-xs font-medium text-slate-600 mb-1">
                 Volatiliteit (%/jr)
               </label>
-              <input
-                type="number"
+              <NumericInput
                 min={0}
                 step={0.5}
                 value={volatilityPct}
-                onChange={(e) => setVolatilityPct(Math.max(0, Number(e.target.value) || 0))}
+                onValueChange={setVolatilityPct}
                 className="w-full px-2.5 py-1.5 text-sm border border-slate-300 rounded-lg"
               />
             </div>
@@ -451,11 +444,10 @@ export function AnalysisView() {
               <label className="block text-xs font-medium text-slate-600 mb-1">
                 Inflatie (%/jr)
               </label>
-              <input
-                type="number"
+              <NumericInput
                 step={0.1}
                 value={inflationPct}
-                onChange={(e) => setInflationPct(Number(e.target.value) || 0)}
+                onValueChange={setInflationPct}
                 className="w-full px-2.5 py-1.5 text-sm border border-slate-300 rounded-lg"
               />
             </div>
@@ -556,12 +548,11 @@ export function AnalysisView() {
                   <label className="block text-[11px] font-medium text-slate-600 mb-1">
                     In jaar
                   </label>
-                  <input
-                    type="number"
+                  <NumericInput
                     min={1}
                     max={years}
                     value={eventYear}
-                    onChange={(e) => setEventYear(Math.max(1, Number(e.target.value) || 1))}
+                    onValueChange={(v) => setEventYear(Math.max(1, v))}
                     className="w-full px-2 py-1 text-xs border border-slate-300 rounded-lg"
                   />
                 </div>
@@ -569,12 +560,11 @@ export function AnalysisView() {
                   <label className="block text-[11px] font-medium text-slate-600 mb-1">
                     {eventType === 'buy_house' ? 'Aankoopprijs (€)' : 'Netto verkoopopbrengst (€)'}
                   </label>
-                  <input
-                    type="number"
+                  <NumericInput
                     step={5000}
                     min={0}
                     value={propertyPrice}
-                    onChange={(e) => setPropertyPrice(Math.max(0, Number(e.target.value) || 0))}
+                    onValueChange={setPropertyPrice}
                     className="w-full px-2 py-1 text-xs border border-slate-300 rounded-lg"
                   />
                 </div>
@@ -585,12 +575,11 @@ export function AnalysisView() {
                       <label className="block text-[11px] font-medium text-slate-600 mb-1">
                         Eigen inbreng (%)
                       </label>
-                      <input
-                        type="number"
+                      <NumericInput
                         min={0}
                         max={100}
                         value={downPaymentPct}
-                        onChange={(e) => setDownPaymentPct(Number(e.target.value) || 0)}
+                        onValueChange={setDownPaymentPct}
                         className="w-full px-2 py-1 text-xs border border-slate-300 rounded-lg"
                       />
                     </div>
@@ -598,12 +587,11 @@ export function AnalysisView() {
                       <label className="block text-[11px] font-medium text-slate-600 mb-1">
                         Notaris & reg. (%)
                       </label>
-                      <input
-                        type="number"
+                      <NumericInput
                         min={0}
                         max={25}
                         value={closingCostsPct}
-                        onChange={(e) => setClosingCostsPct(Number(e.target.value) || 0)}
+                        onValueChange={setClosingCostsPct}
                         className="w-full px-2 py-1 text-xs border border-slate-300 rounded-lg"
                       />
                     </div>
@@ -614,11 +602,10 @@ export function AnalysisView() {
                   <label className="block text-[11px] font-medium text-slate-600 mb-1">
                     Cashflow-impact (€/mnd)
                   </label>
-                  <input
-                    type="number"
+                  <NumericInput
                     step={50}
                     value={monthlyCashflowDelta}
-                    onChange={(e) => setMonthlyCashflowDelta(Number(e.target.value) || 0)}
+                    onValueChange={setMonthlyCashflowDelta}
                     className="w-full px-2 py-1 text-xs border border-slate-300 rounded-lg"
                   />
                 </div>
@@ -626,11 +613,10 @@ export function AnalysisView() {
                   <label className="block text-[11px] font-medium text-slate-600 mb-1">
                     Vastgoedgroei (%/jr)
                   </label>
-                  <input
-                    type="number"
+                  <NumericInput
                     step={0.5}
                     value={propertyGrowthPct}
-                    onChange={(e) => setPropertyGrowthPct(Number(e.target.value) || 0)}
+                    onValueChange={setPropertyGrowthPct}
                     className="w-full px-2 py-1 text-xs border border-slate-300 rounded-lg"
                   />
                 </div>

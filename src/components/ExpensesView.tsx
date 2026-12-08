@@ -22,6 +22,7 @@ import {
   FIELD_LIMITS,
 } from '../types/finance';
 import { Modal } from './Modal';
+import { NumericInput } from './NumericInput';
 
 const EMPTY_DEF: ExpenseDefinitionInput = {
   name: '',
@@ -553,13 +554,10 @@ export function ExpensesView() {
               <label className="block text-xs font-medium text-slate-700 mb-1">
                 Standaardbedrag (€)
               </label>
-              <input
-                type="number"
+              <NumericInput
                 step="0.01"
                 value={defForm.defaultAmount}
-                onChange={(e) =>
-                  setDefForm({ ...defForm, defaultAmount: Number(e.target.value) || 0 })
-                }
+                onValueChange={(v) => setDefForm({ ...defForm, defaultAmount: v })}
                 className="w-full px-3 py-2 text-sm font-num border border-slate-300 rounded-lg"
               />
             </div>

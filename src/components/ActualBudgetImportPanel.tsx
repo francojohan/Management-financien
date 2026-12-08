@@ -12,6 +12,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useFinance } from '../context/FinanceContext';
+import { NumericInput } from './NumericInput';
 import { formatEUR } from '../lib/formatters';
 import type {
   ActualBudgetParseResult,
@@ -953,14 +954,11 @@ export function ActualBudgetImportPanel() {
                       )}
                     </td>
                     <td className="py-2 px-2.5 align-top">
-                      <input
-                        type="number"
+                      <NumericInput
                         step="0.01"
                         min={0}
                         value={row.amount}
-                        onChange={(e) =>
-                          updateRow(row.id, { amount: Math.max(0, Number(e.target.value) || 0) })
-                        }
+                        onValueChange={(val) => updateRow(row.id, { amount: val })}
                         className="w-24 px-1.5 py-1 border border-slate-200 rounded bg-white text-xs"
                       />
                     </td>
