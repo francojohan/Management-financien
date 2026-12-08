@@ -35,6 +35,7 @@ const EMPTY_PROPERTY: PropertyInput = {
   estimatedValue: 0,
   financialRegime: '',
   monthlyMortgage: 0,
+  mySharePct: 100,
   notes: '',
 };
 
@@ -144,6 +145,7 @@ export function PropertiesView() {
       estimatedValue: prop.estimatedValue,
       financialRegime: prop.financialRegime,
       monthlyMortgage: prop.monthlyMortgage,
+      mySharePct: prop.mySharePct ?? 100,
       notes: prop.notes,
     });
     setPropModalOpen(true);
@@ -723,6 +725,60 @@ export function PropertiesView() {
                 onValueChange={(v) => setPropForm({ ...propForm, monthlyMortgage: v })}
                 className="w-full px-3 py-2 text-sm font-num border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900/15"
               />
+            </div>
+          </div>
+
+          <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <label className="text-xs font-medium text-slate-700">
+                Jouw aandeel in huur / woonlast (%)
+              </label>
+              <div className="flex gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setPropForm({ ...propForm, mySharePct: 100 })}
+                  className={`px-2 py-0.5 text-[11px] rounded border ${
+                    (propForm.mySharePct ?? 100) === 100
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-white text-slate-700 border-slate-200'
+                  }`}
+                >
+                  100% (alleen)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPropForm({ ...propForm, mySharePct: 50 })}
+                  className={`px-2 py-0.5 text-[11px] rounded border ${
+                    propForm.mySharePct === 50
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-white text-slate-700 border-slate-200'
+                  }`}
+                >
+                  50% (partner)
+                </button>
+              </div>
+            </div>
+            <div className="flex items-center gap-3">
+              <NumericInput
+                min={0}
+                max={100}
+                step="0.5"
+                value={propForm.mySharePct ?? 100}
+                onValueChange={(v) =>
+                  setPropForm({ ...propForm, mySharePct: Math.max(0, Math.min(100, v)) })
+                }
+                className="w-28 px-2.5 py-1.5 text-sm font-num border border-slate-300 rounded-lg bg-white"
+              />
+              <span className="text-xs text-slate-600">
+                Jouw deel:{' '}
+                <strong className="text-slate-900">
+                  {formatEUR((propForm.monthlyMortgage * (propForm.mySharePct ?? 100)) / 100)}
+                  /mnd
+                </strong>{' '}
+                (partner:{' '}
+                {formatEUR((propForm.monthlyMortgage * (100 - (propForm.mySharePct ?? 100))) / 100)}
+                /mnd)
+              </span>
             </div>
           </div>
 

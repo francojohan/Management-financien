@@ -80,6 +80,7 @@ export interface Property {
   estimatedValue: number;
   financialRegime: string;
   monthlyMortgage: number;
+  mySharePct?: number;
   notes: string;
 }
 
@@ -163,6 +164,7 @@ export interface ExpenseDefinition {
   propertyId: string;
   vehicleId: string;
   active: boolean;
+  mySharePct?: number;
   notes: string;
 }
 

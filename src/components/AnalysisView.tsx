@@ -124,7 +124,12 @@ export function AnalysisView() {
 
     const recurringFixedExpense = expenseDefinitions
       .filter((e) => e.active)
-      .reduce((sum, e) => sum + toMonthlyAmount(e.defaultAmount || 0, e.frequency), 0);
+      .reduce(
+        (sum, e) =>
+          sum +
+          toMonthlyAmount(e.defaultAmount || 0, e.frequency) * ((e.mySharePct ?? 100) / 100),
+        0,
+      );
 
     const recentBookedExpense = expenseEntries
       .filter((e) => e.date >= cutoffIso)
@@ -166,7 +171,10 @@ export function AnalysisView() {
     const avgMonthlyInvestTransfer =
       transferMonths > 0 ? Math.round(recentTransfers / transferMonths) : 0;
 
-    const totalMortgage = properties.reduce((sum, p) => sum + (p.monthlyMortgage || 0), 0);
+    const totalMortgage = properties.reduce(
+      (sum, p) => sum + (p.monthlyMortgage || 0) * ((p.mySharePct ?? 100) / 100),
+      0,
+    );
     const totalPropertyValue = properties
       .filter((p) => p.propertyType !== 'huurwoning')
       .reduce((sum, p) => sum + (p.estimatedValue || 0), 0);
@@ -251,6 +259,7 @@ export function AnalysisView() {
   );
   const [volatilityPct, setVolatilityPct] = useState<number>(workspaceRefined.volatilityPct);
   const [inflationPct, setInflationPct] = useState<number>(2.2);
+  const [useTargetGoal, setUseTargetGoal] = useState<boolean>(true);
   const [targetAmount, setTargetAmount] = useState<number>(250000);
   const [simulations, setSimulations] = useState<number>(1000);
   const [adjustForInflation, setAdjustForInflation] = useState<boolean>(true);
@@ -337,7 +346,7 @@ export function AnalysisView() {
         volatilityPct,
         inflationPct,
         simulations,
-        targetAmount,
+        targetAmount: useTargetGoal ? targetAmount : 0,
         adjustForInflation,
         lifeEvent,
       }),
@@ -353,6 +362,7 @@ export function AnalysisView() {
       volatilityPct,
       inflationPct,
       simulations,
+      useTargetGoal,
       targetAmount,
       adjustForInflation,
       lifeEvent,
@@ -632,16 +642,34 @@ export function AnalysisView() {
             </div>
 
             <div className="bg-white rounded-xl border border-slate-200 p-4">
-              <div className="flex items-center justify-between text-xs font-medium text-slate-500">
-                <span>Kans op doelbedrag</span>
-                <Target className="w-4 h-4 text-slate-700" />
-              </div>
-              <p className="text-xl font-bold text-slate-900 mt-1">
-                {result.targetProbabilityPct}%
-              </p>
-              <p className="text-xs text-slate-500 mt-1">
-                Doel: {formatEUR(targetAmount, 0)} ({simulations} runs)
-              </p>
+              {useTargetGoal ? (
+                <>
+                  <div className="flex items-center justify-between text-xs font-medium text-slate-500">
+                    <span>Kans op doelbedrag</span>
+                    <Target className="w-4 h-4 text-slate-700" />
+                  </div>
+                  <p className="text-xl font-bold text-slate-900 mt-1">
+                    {result.targetProbabilityPct}%
+                  </p>
+                  <p className="text-xs text-slate-500 mt-1">
+                    Doel: {formatEUR(targetAmount, 0)} over {years} jr
+                  </p>
+                </>
+              ) : (
+                <>
+                  <div className="flex items-center justify-between text-xs font-medium text-slate-500">
+                    <span>Scenario over {years} jaar</span>
+                    <Target className="w-4 h-4 text-emerald-600" />
+                  </div>
+                  <p className="text-xl font-bold text-slate-900 mt-1">
+                    {result.medianRealGain >= 0 ? '+' : ''}
+                    {formatEUR(result.medianRealGain, 0)}
+                  </p>
+                  <p className="text-xs text-slate-500 mt-1">
+                    Rendement bovenop inleg ({result.cagrMedianPct}%/jr)
+                  </p>
+                </>
+              )}
             </div>
           </div>
 
@@ -747,16 +775,31 @@ export function AnalysisView() {
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-600 mb-1">
-                    Doelbedrag (€)
+                  <label className="flex items-center justify-between text-xs font-medium text-slate-600 mb-1">
+                    <span title="Optioneel streefbedrag dat u binnen de looptijd wilt bereiken">
+                      Doelbedrag (€)
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={useTargetGoal}
+                      onChange={(e) => setUseTargetGoal(e.target.checked)}
+                      title="Doelbedrag aan/uitzetten"
+                      className="rounded border-slate-300 text-slate-900"
+                    />
                   </label>
-                  <NumericInput
-                    min={0}
-                    step={5000}
-                    value={targetAmount}
-                    onValueChange={setTargetAmount}
-                    className="w-full px-2.5 py-1.5 text-sm border border-slate-300 rounded-lg"
-                  />
+                  {useTargetGoal ? (
+                    <NumericInput
+                      min={0}
+                      step={5000}
+                      value={targetAmount}
+                      onValueChange={setTargetAmount}
+                      className="w-full px-2.5 py-1.5 text-sm border border-slate-300 rounded-lg"
+                    />
+                  ) : (
+                    <div className="w-full px-2.5 py-1.5 text-xs text-slate-400 border border-slate-200 bg-slate-50 rounded-lg">
+                      Uitgeschakeld
+                    </div>
+                  )}
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-600 mb-1">

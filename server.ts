@@ -406,7 +406,7 @@ function readFullWorkspace(accountId: string) {
     const properties = (
       db
         .prepare(
-          'SELECT id, name, property_type, address, estimated_value, financial_regime, monthly_mortgage, notes FROM properties ORDER BY name ASC',
+          'SELECT id, name, property_type, address, estimated_value, financial_regime, monthly_mortgage, my_share_pct, notes FROM properties ORDER BY name ASC',
         )
         .all() as {
           id: string;
@@ -416,6 +416,7 @@ function readFullWorkspace(accountId: string) {
           estimated_value: number;
           financial_regime: string;
           monthly_mortgage: number;
+          my_share_pct: number;
           notes: string;
         }[]
     ).map((r) => ({
@@ -427,6 +428,7 @@ function readFullWorkspace(accountId: string) {
       estimatedValue: Number(r.estimated_value),
       financialRegime: r.financial_regime,
       monthlyMortgage: Number(r.monthly_mortgage),
+      mySharePct: Number(r.my_share_pct ?? 100),
       notes: r.notes,
     }));
 
@@ -557,7 +559,7 @@ function readFullWorkspace(accountId: string) {
     const expenseDefinitions = (
       db
         .prepare(
-          'SELECT id, name, category, default_amount, frequency, property_id, vehicle_id, active, notes FROM expense_definitions ORDER BY name ASC',
+          'SELECT id, name, category, default_amount, frequency, property_id, vehicle_id, active, my_share_pct, notes FROM expense_definitions ORDER BY name ASC',
         )
         .all() as {
           id: string;
@@ -568,6 +570,7 @@ function readFullWorkspace(accountId: string) {
           property_id: string;
           vehicle_id: string;
           active: number;
+          my_share_pct: number;
           notes: string;
         }[]
     ).map((r) => ({
@@ -580,6 +583,7 @@ function readFullWorkspace(accountId: string) {
       propertyId: r.property_id,
       vehicleId: r.vehicle_id,
       active: Boolean(r.active),
+      mySharePct: Number(r.my_share_pct ?? 100),
       notes: r.notes,
     }));
 
@@ -1381,7 +1385,7 @@ async function startServer() {
             const name = cleanStr(body.name, 120);
             if (!name) throw new Error('Naam is verplicht.');
             db.prepare(
-              'INSERT INTO properties (id, name, property_type, address, estimated_value, financial_regime, monthly_mortgage, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+              'INSERT INTO properties (id, name, property_type, address, estimated_value, financial_regime, monthly_mortgage, my_share_pct, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
             ).run(
               makeId('prop'),
               name,
@@ -1390,6 +1394,7 @@ async function startServer() {
               cleanNum(body.estimatedValue, 0, 0, 100000000),
               cleanStr(body.financialRegime, 300),
               cleanNum(body.monthlyMortgage, 0, 0, 1000000),
+              cleanNum(body.mySharePct, 100, 0, 100),
               cleanStr(body.notes, 500),
               now,
               now,
@@ -1503,7 +1508,7 @@ async function startServer() {
             const name = cleanStr(body.name, 120);
             if (!name) throw new Error('Naam is verplicht.');
             db.prepare(
-              'INSERT INTO expense_definitions (id, name, category, default_amount, frequency, property_id, vehicle_id, active, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+              'INSERT INTO expense_definitions (id, name, category, default_amount, frequency, property_id, vehicle_id, active, my_share_pct, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
             ).run(
               makeId('expdef'),
               name,
@@ -1513,6 +1518,7 @@ async function startServer() {
               cleanId(body.propertyId),
               cleanId(body.vehicleId),
               body.active === false ? 0 : 1,
+              cleanNum(body.mySharePct, 100, 0, 100),
               cleanStr(body.notes, 300),
               now,
               now,
@@ -1618,7 +1624,7 @@ async function startServer() {
             const name = cleanStr(body.name, 120);
             if (!name) throw new Error('Naam is verplicht.');
             db.prepare(
-              'UPDATE properties SET name = ?, property_type = ?, address = ?, estimated_value = ?, financial_regime = ?, monthly_mortgage = ?, notes = ?, updated_at = ? WHERE id = ?',
+              'UPDATE properties SET name = ?, property_type = ?, address = ?, estimated_value = ?, financial_regime = ?, monthly_mortgage = ?, my_share_pct = ?, notes = ?, updated_at = ? WHERE id = ?',
             ).run(
               name,
               cleanEnum(body.propertyType, VALID_PROPERTY_TYPES, 'overig'),
@@ -1626,6 +1632,7 @@ async function startServer() {
               cleanNum(body.estimatedValue, 0, 0, 100000000),
               cleanStr(body.financialRegime, 300),
               cleanNum(body.monthlyMortgage, 0, 0, 1000000),
+              cleanNum(body.mySharePct, 100, 0, 100),
               cleanStr(body.notes, 500),
               now,
               id,
@@ -1735,7 +1742,7 @@ async function startServer() {
             const name = cleanStr(body.name, 120);
             if (!name) throw new Error('Naam is verplicht.');
             db.prepare(
-              'UPDATE expense_definitions SET name = ?, category = ?, default_amount = ?, frequency = ?, property_id = ?, vehicle_id = ?, active = ?, notes = ?, updated_at = ? WHERE id = ?',
+              'UPDATE expense_definitions SET name = ?, category = ?, default_amount = ?, frequency = ?, property_id = ?, vehicle_id = ?, active = ?, my_share_pct = ?, notes = ?, updated_at = ? WHERE id = ?',
             ).run(
               name,
               cleanEnum(body.category, VALID_EXPENSE_CATEGORIES, 'overig'),
@@ -1744,6 +1751,7 @@ async function startServer() {
               cleanId(body.propertyId),
               cleanId(body.vehicleId),
               body.active === false ? 0 : 1,
+              cleanNum(body.mySharePct, 100, 0, 100),
               cleanStr(body.notes, 300),
               now,
               id,
@@ -2378,7 +2386,7 @@ async function startServer() {
           const pType = cleanEnum(d.propertyType, VALID_PROPERTY_TYPES, 'hoofdwoning');
           if (isUpdate) {
             db.prepare(
-              'UPDATE properties SET name = ?, property_type = ?, address = ?, estimated_value = ?, financial_regime = ?, monthly_mortgage = ?, notes = ?, updated_at = ? WHERE id = ?',
+              'UPDATE properties SET name = ?, property_type = ?, address = ?, estimated_value = ?, financial_regime = ?, monthly_mortgage = ?, my_share_pct = ?, notes = ?, updated_at = ? WHERE id = ?',
             ).run(
               name,
               pType,
@@ -2386,13 +2394,14 @@ async function startServer() {
               cleanNum(d.estimatedValue, 0, 0, 100000000),
               cleanStr(d.financialRegime, 160),
               cleanNum(d.monthlyMortgage, 0, 0, 1000000),
+              cleanNum(d.mySharePct, 100, 0, 100),
               cleanStr(d.notes, 400),
               now,
               id,
             );
           } else {
             db.prepare(
-              'INSERT INTO properties (id, name, property_type, address, estimated_value, financial_regime, monthly_mortgage, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+              'INSERT INTO properties (id, name, property_type, address, estimated_value, financial_regime, monthly_mortgage, my_share_pct, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
             ).run(
               id,
               name,
@@ -2401,6 +2410,7 @@ async function startServer() {
               cleanNum(d.estimatedValue, 0, 0, 100000000),
               cleanStr(d.financialRegime, 160),
               cleanNum(d.monthlyMortgage, 0, 0, 1000000),
+              cleanNum(d.mySharePct, 100, 0, 100),
               cleanStr(d.notes, 400),
               now,
               now,

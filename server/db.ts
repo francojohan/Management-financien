@@ -108,6 +108,7 @@ function initAccountSchema(db: DatabaseSync): void {
       estimated_value REAL NOT NULL DEFAULT 0,
       financial_regime TEXT NOT NULL DEFAULT '',
       monthly_mortgage REAL NOT NULL DEFAULT 0,
+      my_share_pct REAL NOT NULL DEFAULT 100,
       notes TEXT NOT NULL DEFAULT '',
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
@@ -182,6 +183,7 @@ function initAccountSchema(db: DatabaseSync): void {
       property_id TEXT NOT NULL DEFAULT '',
       vehicle_id TEXT NOT NULL DEFAULT '',
       active INTEGER NOT NULL DEFAULT 1,
+      my_share_pct REAL NOT NULL DEFAULT 100,
       notes TEXT NOT NULL DEFAULT '',
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
@@ -244,6 +246,18 @@ function initAccountSchema(db: DatabaseSync): void {
   }
   if (!spCols.has('last_price_updated_at')) {
     db.exec("ALTER TABLE savings_products ADD COLUMN last_price_updated_at TEXT NOT NULL DEFAULT ''");
+  }
+  const propCols = new Set(
+    (db.prepare('PRAGMA table_info(properties)').all() as { name: string }[]).map((c) => c.name),
+  );
+  if (!propCols.has('my_share_pct')) {
+    db.exec('ALTER TABLE properties ADD COLUMN my_share_pct REAL NOT NULL DEFAULT 100');
+  }
+  const expDefCols = new Set(
+    (db.prepare('PRAGMA table_info(expense_definitions)').all() as { name: string }[]).map((c) => c.name),
+  );
+  if (!expDefCols.has('my_share_pct')) {
+    db.exec('ALTER TABLE expense_definitions ADD COLUMN my_share_pct REAL NOT NULL DEFAULT 100');
   }
 }
 

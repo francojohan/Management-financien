@@ -178,6 +178,7 @@ export interface WorkspaceLike {
     estimatedValue: number;
     financialRegime: string;
     monthlyMortgage: number;
+    mySharePct?: number;
   }>;
   incomeSources: Array<{
     id: string;
@@ -221,6 +222,7 @@ export interface WorkspaceLike {
     amount?: number;
     frequency: string;
     active: boolean;
+    mySharePct?: number;
   }>;
   expenseEntries: Array<{
     id: string;
@@ -308,8 +310,13 @@ export function buildFinancialContextSummary(
 ): string {
   const activeSavings = workspace.savingsProducts.filter((p) => p.active);
   const totalLiquid = activeSavings.reduce((s, p) => s + (p.currentBalance || 0), 0);
-  const totalProperty = workspace.properties.reduce((s, p) => s + (p.estimatedValue || 0), 0);
-  const totalMortgage = workspace.properties.reduce((s, p) => s + (p.monthlyMortgage || 0), 0);
+  const totalProperty = workspace.properties
+    .filter((p) => p.propertyType !== 'huurwoning')
+    .reduce((s, p) => s + (p.estimatedValue || 0), 0);
+  const totalMortgage = workspace.properties.reduce(
+    (s, p) => s + (p.monthlyMortgage || 0) * ((p.mySharePct ?? 100) / 100),
+    0,
+  );
 
   const bookedIncomes = summarizeBookedEntries(workspace.incomeEntries, !compact);
   const bookedExpenses = summarizeBookedEntries(workspace.expenseEntries, !compact);
@@ -320,13 +327,17 @@ export function buildFinancialContextSummary(
 
   const recurringExpense = workspace.expenseDefinitions
     .filter((e) => e.active)
-    .reduce((s, e) => s + toMonthly(e.defaultAmount ?? e.amount ?? 0, e.frequency), 0);
+    .reduce(
+      (s, e) =>
+        s + toMonthly(e.defaultAmount ?? e.amount ?? 0, e.frequency) * ((e.mySharePct ?? 100) / 100),
+      0,
+    );
 
   // Use recurring definitions if present, otherwise fall back to booked entries monthly average
   const monthlyIncome =
-  recurringIncome > 0 ? recurringIncome : bookedIncomes.gemPerMaandEUR;
+    recurringIncome > 0 ? recurringIncome : bookedIncomes.gemPerMaandEUR;
   const monthlyFixedExpense =
-  recurringExpense > 0 ? recurringExpense : bookedExpenses.gemPerMaandEUR;
+    recurringExpense > 0 ? recurringExpense : bookedExpenses.gemPerMaandEUR;
 
   const cutoff = new Date();
   cutoff.setFullYear(cutoff.getFullYear() - 1);
@@ -378,9 +389,11 @@ export function buildFinancialContextSummary(
       naam: p.name,
       type: p.propertyType,
       adres: p.address,
-      geschatteWaardeEUR: Math.round(p.estimatedValue),
+      geschatteWaardeEUR: p.propertyType === 'huurwoning' ? 0 : Math.round(p.estimatedValue),
       fiscaalRegime: p.financialRegime,
-      hypotheekPerMaandEUR: Math.round(p.monthlyMortgage),
+      maandlastTotaalEUR: Math.round(p.monthlyMortgage),
+      jouwAandeelPct: p.mySharePct ?? 100,
+      jouwDeelPerMaandEUR: Math.round((p.monthlyMortgage || 0) * ((p.mySharePct ?? 100) / 100)),
     })),
     terugkerendeInkomstenbronnen: workspace.incomeSources.map((i) => ({
       id: i.id,
@@ -395,7 +408,10 @@ export function buildFinancialContextSummary(
       naam: e.name,
       categorie: e.category,
       actief: e.active,
-      maandEquivalentEUR: Math.round(toMonthly(e.defaultAmount ?? e.amount ?? 0, e.frequency)),
+      jouwAandeelPct: e.mySharePct ?? 100,
+      maandEquivalentJouwDeelEUR: Math.round(
+        toMonthly(e.defaultAmount ?? e.amount ?? 0, e.frequency) * ((e.mySharePct ?? 100) / 100),
+      ),
     })),
     geboekteUitgaven: bookedExpenses,
     voertuigen: workspace.vehicles.map((v) => ({
