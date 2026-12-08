@@ -11,6 +11,12 @@ import {
   saveAiSettings,
   toPublicAiSettings,
 } from './server/ai.ts';
+import {
+  fetchLubeLoggerData,
+  getLubeLoggerSettings,
+  saveLubeLoggerSettings,
+  toPublicLubeLoggerSettings,
+} from './server/lubelogger.ts';
 import { parseActualBudgetZip } from './server/actualBudget.ts';
 import {
   checkLoginRateLimit,
@@ -2047,6 +2053,196 @@ async function startServer() {
           err instanceof Error
             ? err.message
             : 'Kon Actual Budget-gegevens niet met AI interpreteren.',
+      });
+    }
+  });
+
+  // --- LUBELOGGER INTEGRATION ---
+  app.get('/api/lubelogger/settings', requireAuth, (req: AuthenticatedRequest, res) => {
+    try {
+      const settings = getLubeLoggerSettings(req.account!.id);
+      res.json(toPublicLubeLoggerSettings(settings));
+    } catch {
+      res.status(500).json({ error: 'Kon LubeLogger-instellingen niet laden.' });
+    }
+  });
+
+  app.put('/api/lubelogger/settings', requireAuth, (req: AuthenticatedRequest, res) => {
+    try {
+      const updated = saveLubeLoggerSettings(req.account!.id, req.body ?? {});
+      res.json(updated);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Kon LubeLogger-instellingen niet opslaan.',
+      });
+    }
+  });
+
+  app.post('/api/lubelogger/sync', requireAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      const accountId = req.account!.id;
+      const mode = req.body?.mode === 'import' ? 'import' : 'preview';
+      const rawVehicleIds = req.body?.vehicleIds;
+      const selectedIds = Array.isArray(rawVehicleIds)
+        ? new Set(rawVehicleIds.filter((x): x is number => typeof x === 'number'))
+        : null;
+      const data = await fetchLubeLoggerData(accountId);
+
+      if (mode === 'preview') {
+        res.json({
+          preview: data,
+          counts: {
+            vehicles: data.vehicles.length,
+            fuelLogs: data.fuelLogs.length,
+            carExpenses: data.carExpenses.length,
+          },
+        });
+        return;
+      }
+
+      const targetVehicles = selectedIds
+        ? data.vehicles.filter((v) => selectedIds.has(v.lubeId))
+        : data.vehicles;
+
+      const now = new Date().toISOString();
+      let addedVehicles = 0;
+      let addedFuelLogs = 0;
+      let addedExpenses = 0;
+
+      withAccountDb(accountId, (db) => {
+        db.exec('BEGIN');
+        try {
+          const existingVehicles = db
+            .prepare('SELECT id, name, license_plate FROM vehicles')
+            .all() as { id: string; name: string; license_plate: string }[];
+
+          const vehicleIdByLubeId = new Map<number, string>();
+
+          for (const v of targetVehicles) {
+            const plateLower = v.licensePlate.trim().toLowerCase();
+            const nameLower = v.name.trim().toLowerCase();
+            const match = existingVehicles.find(
+              (ev) =>
+                (plateLower && ev.license_plate.trim().toLowerCase() === plateLower) ||
+                ev.name.trim().toLowerCase() === nameLower,
+            );
+            if (match) {
+              vehicleIdByLubeId.set(v.lubeId, match.id);
+            } else {
+              const newId = makeId('veh');
+              const vehicleFuelOdos = data.fuelLogs
+                .filter((f) => f.lubeVehicleId === v.lubeId && f.odometer > 0)
+                .map((f) => f.odometer);
+              const startOdo =
+                vehicleFuelOdos.length > 0 ? Math.min(...vehicleFuelOdos) : 0;
+              db.prepare(
+                'INSERT INTO vehicles (id, name, license_plate, fuel_type, initial_odometer, purchase_year, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+              ).run(
+                newId,
+                cleanStr(v.name, 120),
+                cleanStr(v.licensePlate, 30),
+                cleanEnum(v.fuelType, VALID_FUEL_TYPES, 'benzine'),
+                Math.round(cleanNum(startOdo, 0, 0, 5000000)),
+                new Date().getFullYear(),
+                cleanStr(v.notes, 300),
+                now,
+                now,
+              );
+              vehicleIdByLubeId.set(v.lubeId, newId);
+              addedVehicles += 1;
+            }
+          }
+
+          const existingFuel = db
+            .prepare('SELECT vehicle_id, date, odometer, amount FROM fuel_logs')
+            .all() as { vehicle_id: string; date: string; odometer: number; amount: number }[];
+          const fuelKeys = new Set(
+            existingFuel.map((f) => `${f.vehicle_id}|${f.date}|${f.odometer}|${f.amount}`),
+          );
+
+          const insFuel = db.prepare(
+            'INSERT INTO fuel_logs (id, vehicle_id, date, odometer, amount, liters, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+          );
+          for (const fl of data.fuelLogs) {
+            const vehicleId = vehicleIdByLubeId.get(fl.lubeVehicleId);
+            if (!vehicleId) continue;
+            const date = cleanDate(fl.date);
+            const odometer = Math.round(cleanNum(fl.odometer, 0, 0, 5000000));
+            const amount = cleanNum(fl.totalCost, 0, 0, 100000);
+            const key = `${vehicleId}|${date}|${odometer}|${amount}`;
+            if (fuelKeys.has(key)) continue;
+            fuelKeys.add(key);
+            insFuel.run(
+              makeId('fuel'),
+              vehicleId,
+              date,
+              odometer,
+              amount,
+              cleanNum(fl.liters, 0, 0, 10000),
+              cleanStr(fl.notes, 300),
+              now,
+              now,
+            );
+            addedFuelLogs += 1;
+          }
+
+          const existingExp = db
+            .prepare('SELECT date, name, amount FROM expense_entries')
+            .all() as { date: string; name: string; amount: number }[];
+          const expKeys = new Set(
+            existingExp.map((e) => `${e.date}|${e.name.trim().toLowerCase()}|${e.amount}`),
+          );
+
+          const insExp = db.prepare(
+            'INSERT INTO expense_entries (id, definition_id, name, category, amount, date, property_id, vehicle_id, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+          );
+          for (const ce of data.carExpenses) {
+            const vehicleId = vehicleIdByLubeId.get(ce.lubeVehicleId) || '';
+            const date = cleanDate(ce.date);
+            const name = cleanStr(ce.name, 120);
+            const amount = cleanNum(ce.amount, 0, 0, 10000000);
+            const key = `${date}|${name.toLowerCase()}|${amount}`;
+            if (expKeys.has(key)) continue;
+            expKeys.add(key);
+            insExp.run(
+              makeId('exp'),
+              '',
+              name,
+              cleanEnum(ce.category, VALID_EXPENSE_CATEGORIES, 'overig'),
+              amount,
+              date,
+              '',
+              vehicleId,
+              cleanStr(ce.notes, 300),
+              now,
+              now,
+            );
+            addedExpenses += 1;
+          }
+
+          db.exec('COMMIT');
+        } catch (err) {
+          db.exec('ROLLBACK');
+          throw err;
+        }
+      });
+
+      res.json({
+        addedVehicles,
+        addedFuelLogs,
+        addedExpenses,
+        totalFetched: {
+          vehicles: data.vehicles.length,
+          fuelLogs: data.fuelLogs.length,
+          carExpenses: data.carExpenses.length,
+        },
+      });
+    } catch (err) {
+      res.status(400).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Kon geen verbinding maken met LubeLogger.',
       });
     }
   });

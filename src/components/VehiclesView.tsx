@@ -27,6 +27,7 @@ import {
   Vehicle,
   VEHICLE_EXPENSE_CATEGORIES,
 } from '../types/finance';
+import { LubeLoggerSyncCard } from './LubeLoggerSyncCard';
 import { Modal } from './Modal';
 import { NumericInput } from './NumericInput';
 
@@ -335,6 +336,9 @@ export function VehiclesView() {
           </button>
         </div>
       </div>
+
+      {/* LubeLogger API Sync */}
+      <LubeLoggerSyncCard />
 
       {vehicles.length === 0 ? (
         <div className="bg-white border border-slate-200 rounded-xl p-10 text-center">

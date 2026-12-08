@@ -295,9 +295,12 @@ export function calculateVehicleMetrics(
 
   if (fuelLogs.length > 0) {
     const maxOdoInPeriod = Math.max(...fuelLogs.map((l) => l.odometer));
+    const minLogOdo = Math.min(...fuelLogs.map((l) => l.odometer));
     if (isAllYears) {
-      const minOdo = Math.min(vehicle.initialOdometer, ...fuelLogs.map((l) => l.odometer));
-      const baseOdo = vehicle.initialOdometer > 0 ? vehicle.initialOdometer : minOdo;
+      const baseOdo =
+        vehicle.initialOdometer > 0 && vehicle.initialOdometer < minLogOdo
+          ? vehicle.initialOdometer
+          : minLogOdo;
       drivenKm = Math.max(0, maxOdoInPeriod - baseOdo);
     } else {
       // Find last odometer reading strictly before the selected year, or fall back to initialOdometer / first log of the year
@@ -305,13 +308,10 @@ export function calculateVehicleMetrics(
       let baselineOdo: number;
       if (priorLogs.length > 0) {
         baselineOdo = priorLogs[priorLogs.length - 1].odometer;
-      } else if (
-        vehicle.initialOdometer > 0 &&
-        vehicle.initialOdometer <= Math.min(...fuelLogs.map((l) => l.odometer))
-      ) {
+      } else if (vehicle.initialOdometer > 0 && vehicle.initialOdometer < minLogOdo) {
         baselineOdo = vehicle.initialOdometer;
       } else {
-        baselineOdo = Math.min(...fuelLogs.map((l) => l.odometer));
+        baselineOdo = minLogOdo;
       }
       drivenKm = Math.max(0, maxOdoInPeriod - baselineOdo);
     }
