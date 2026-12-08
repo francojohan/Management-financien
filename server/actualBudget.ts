@@ -14,10 +14,21 @@ export interface ActualAccountSummary {
   closed: boolean;
   balanceEur: number;
   suggestedType: 'spaarboekje' | 'termijnrekening' | 'pensioensparen' | 'belegging' | 'overig';
+  recommendedInclude: boolean;
 }
 
 export type ActualImportStatus = 'ready' | 'needs_review' | 'transfer' | 'error';
-export type ActualTargetKind = 'income' | 'expense' | 'skip';
+export type ActualTargetKind = 'income' | 'expense' | 'fuel' | 'skip';
+
+export interface ActualRecurringCandidate {
+  id: string;
+  kind: 'income_source' | 'expense_definition';
+  name: string;
+  category: string;
+  amount: number;
+  frequency: 'maandelijks' | 'driemaandelijks' | 'jaarlijks';
+  monthsSeen: number;
+}
 
 export interface ActualParsedTransaction {
   id: string;
@@ -39,6 +50,7 @@ export interface ActualParsedTransaction {
 export interface ActualBudgetParseResult {
   budgetName: string;
   accounts: ActualAccountSummary[];
+  recurringCandidates: ActualRecurringCandidate[];
   transactions: ActualParsedTransaction[];
   aggregatedTransactions: ActualParsedTransaction[];
   stats: {
@@ -49,6 +61,7 @@ export interface ActualBudgetParseResult {
     needsReviewCount: number;
     transferCount: number;
     errorCount: number;
+    fuelCount: number;
   };
 }
 
@@ -59,7 +72,6 @@ export interface ActualBudgetParseResult {
 function extractZipEntries(buf: Buffer, targetNames: Set<string>): Map<string, Buffer> {
   const result = new Map<string, Buffer>();
 
-  // Locate End of Central Directory signature (0x06054b50) from the end
   let eocdOffset = -1;
   const minOffset = Math.max(0, buf.length - 65557);
   for (let i = buf.length - 22; i >= minOffset; i--) {
@@ -145,41 +157,104 @@ function formatActualDate(rawDate: unknown): string | null {
   return null;
 }
 
-function mapIncomeCategory(catName: string): { category: string; confident: boolean } {
-  const lower = catName.toLowerCase();
-  if (/loon|salaris|salary|wage|wedde|inkomen/.test(lower)) return { category: 'loon', confident: true };
-  if (/pensioen|pension/.test(lower)) return { category: 'pensioen', confident: true };
-  if (/huur|rent/.test(lower)) return { category: 'huur', confident: true };
-  if (/dividend|rente|interest/.test(lower)) return { category: 'dividend_rente', confident: true };
-  if (/kinderbijslag|groeipakket|uitkering|benefit/.test(lower)) {
+function isFuelTransaction(catName: string, groupName: string, payeeName: string): boolean {
+  const combined = `${catName} ${groupName} ${payeeName}`.toLowerCase();
+  return /\b(brandstof|tanken|tankbeurt|benzine|diesel|fuel|gasoline|petrol|lpg|cng|shell|q8|totalenergies|total\b|esso|texaco|lukoil|dats\s*24|octa\+|gabriel|maes)\b/.test(
+    combined,
+  );
+}
+
+function mapIncomeCategory(
+  catName: string,
+  groupName: string,
+  payeeName: string,
+): { category: string; confident: boolean } {
+  const combined = `${catName} ${groupName} ${payeeName}`.toLowerCase();
+  if (/loon|salaris|salary|wage|wedde|materialise|\bnv\b|\bbv\b|werkgever|employer/.test(combined)) {
+    return { category: 'loon', confident: true };
+  }
+  if (/pensioen|pension/.test(combined)) return { category: 'pensioen', confident: true };
+  if (/huur|rent/.test(combined)) return { category: 'huur', confident: true };
+  if (/dividend|rente|interest|santander|spaar|degiro/.test(combined)) {
+    return { category: 'dividend_rente', confident: true };
+  }
+  if (/kinderbijslag|groeipakket|uitkering|benefit/.test(combined)) {
     return { category: 'uitkering_kinderbijslag', confident: true };
   }
-  if (/onderhoudsgeld|alimentatie/.test(lower)) return { category: 'onderhoudsgeld', confident: true };
-  if (/subsidie|premie/.test(lower)) return { category: 'subsidie_premie', confident: true };
-  if (/diverse|overig|income|inkomsten/.test(lower)) return { category: 'diverse', confident: true };
+  if (/onderhoudsgeld|alimentatie/.test(combined)) return { category: 'onderhoudsgeld', confident: true };
+  if (/subsidie|premie|terugbetaling|maaltijdcheque/.test(combined)) {
+    return { category: 'subsidie_premie', confident: true };
+  }
+  if (/starting balance|beginsaldo/.test(combined)) {
+    return { category: 'diverse', confident: true };
+  }
+  if (/diverse|overig|income|inkomst/.test(combined)) {
+    return { category: 'diverse', confident: true };
+  }
   return { category: 'diverse', confident: false };
 }
 
-function mapExpenseCategory(catName: string): { category: string; confident: boolean } {
-  const lower = catName.toLowerCase();
-  if (/\bgas\b|verwarming|heating/.test(lower)) return { category: 'gas', confident: true };
-  if (/elektr|stroom|power|electricity/.test(lower)) {
+function mapExpenseCategory(
+  catName: string,
+  groupName: string,
+  payeeName: string,
+): { category: string; confident: boolean } {
+  const combined = `${catName} ${groupName} ${payeeName}`.toLowerCase();
+  if (/\bgas\b|verwarming|heating/.test(combined)) return { category: 'gas', confident: true };
+  if (/elektr|stroom|power|electricity|engie|luminus|eneco|mega/.test(combined)) {
     return { category: 'elektriciteit', confident: true };
   }
-  if (/water/.test(lower)) return { category: 'water', confident: true };
-  if (/internet|telecom|gsm|mobiel|telenet|proximus|phone/.test(lower)) {
+  if (/water|pidpa|de watergroep|farys/.test(combined)) return { category: 'water', confident: true };
+  if (/internet|telecom|gsm|mobiel|telenet|proximus|orange|mobile vikings|scarlet|phone/.test(combined)) {
     return { category: 'internet_telecom', confident: true };
   }
-  if (/verzeker|insurance/.test(lower)) return { category: 'verzekering', confident: true };
-  if (/rijbelasting|verkeersbelasting|road tax/.test(lower)) {
+  if (/verzeker|insurance|ethias|axa|ag\b|kbc verzek|baloise|mutualiteit|cm\b/.test(combined)) {
+    return { category: 'verzekering', confident: true };
+  }
+  if (/rijbelasting|verkeersbelasting|road tax/.test(combined)) {
     return { category: 'rijbelasting', confident: true };
   }
-  if (/onderhoud|maintenance/.test(lower)) return { category: 'onderhoud', confident: true };
-  if (/herstell|repair/.test(lower)) return { category: 'herstelling', confident: true };
-  if (/belasting|onroerend|ki\b|tax/.test(lower)) {
+  if (/onderhoud|maintenance|keuring|garage/.test(combined)) {
+    return { category: 'onderhoud', confident: true };
+  }
+  if (/herstell|repair/.test(combined)) return { category: 'herstelling', confident: true };
+  if (/belasting|onroerend|ki\b|tax|gemeentebelasting/.test(combined)) {
     return { category: 'belasting_ki', confident: true };
   }
+  if (
+    /huur|rent|huishuur|hypotheek|lening|krediet|afbetaling|wonen|housing|syndic|vaste kosten|vast|fixed|boodschap|grocer|supermarkt|colruyt|delhaize|aldi|lidl|albert heijn|carrefour|abonnement|subscription|netflix|spotify/.test(
+      combined,
+    )
+  ) {
+    return { category: 'overig', confident: true };
+  }
   return { category: 'overig', confident: false };
+}
+
+function classifyAccount(name: string, offbudget: boolean, closed: boolean, balanceEur: number): {
+  suggestedType: ActualAccountSummary['suggestedType'];
+  recommendedInclude: boolean;
+} {
+  const lower = name.toLowerCase();
+  if (/pensioen|pension/.test(lower)) {
+    return { suggestedType: 'pensioensparen', recommendedInclude: !closed };
+  }
+  if (/degiro|bolero|saxo|ibkr|interactive|lynx|bux|mexem|beleg|invest|etf|aandeel|stock|broker/.test(lower)) {
+    return { suggestedType: 'belegging', recommendedInclude: !closed };
+  }
+  if (/termijn/.test(lower)) {
+    return { suggestedType: 'termijnrekening', recommendedInclude: !closed };
+  }
+  if (/santander|spaar|saving|livret|medirect|nibc|keytrade|trade republic/.test(lower)) {
+    return { suggestedType: 'spaarboekje', recommendedInclude: !closed };
+  }
+  if (offbudget) {
+    return { suggestedType: 'belegging', recommendedInclude: !closed && Math.abs(balanceEur) > 0 };
+  }
+  return {
+    suggestedType: 'overig',
+    recommendedInclude: !closed && Math.abs(balanceEur) > 0,
+  };
 }
 
 export function parseActualBudgetZip(zipBuffer: Buffer): ActualBudgetParseResult {
@@ -272,7 +347,6 @@ export function parseActualBudgetZip(zipBuffer: Buffer): ActualBudgetParseResult
         }
       }
 
-      // Compute account balances from all non-deleted non-parent transactions
       const balanceByAcct = new Map<string, number>();
       const txRows = db
         .prepare(
@@ -301,6 +375,7 @@ export function parseActualBudgetZip(zipBuffer: Buffer): ActualBudgetParseResult
       let needsReviewCount = 0;
       let transferCount = 0;
       let errorCount = 0;
+      let fuelCount = 0;
 
       for (const row of txRows) {
         if (row.isParent) {
@@ -339,41 +414,37 @@ export function parseActualBudgetZip(zipBuffer: Buffer): ActualBudgetParseResult
           targetKind = 'skip';
           issueMessage = 'Interne overboeking tussen rekeningen (standaard overgeslagen).';
           transferCount += 1;
+        } else if (rawCents < 0 && isFuelTransaction(originalCategory, categoryGroupName, payeeName)) {
+          targetKind = 'fuel';
+          mappedCategory = 'brandstof';
+          status = 'ready';
+          readyCount += 1;
+          fuelCount += 1;
         } else if (rawCents > 0 || catInfo?.isIncome) {
           targetKind = 'income';
-          if (!originalCategory) {
+          const mapped = mapIncomeCategory(originalCategory, categoryGroupName, payeeName);
+          mappedCategory = mapped.category;
+          if (!mapped.confident && !originalCategory && !payeeName) {
             status = 'needs_review';
-            mappedCategory = 'diverse';
-            issueMessage = 'Geen categorie in Actual Budget — controleer de inkomstencategorie.';
+            issueMessage = 'Geen categorie of begunstigde — controleer de inkomstencategorie.';
+            needsReviewCount += 1;
+          } else if (!mapped.confident) {
+            status = 'needs_review';
+            issueMessage = `Inkomst "${payeeName || originalCategory}" — bevestig de categorie.`;
             needsReviewCount += 1;
           } else {
-            const mapped = mapIncomeCategory(originalCategory);
-            mappedCategory = mapped.category;
-            if (!mapped.confident) {
-              status = 'needs_review';
-              issueMessage = `Categorie "${originalCategory}" niet automatisch herkend — kies een categorie.`;
-              needsReviewCount += 1;
-            } else {
-              readyCount += 1;
-            }
+            readyCount += 1;
           }
         } else {
           targetKind = 'expense';
-          if (!originalCategory) {
+          const mapped = mapExpenseCategory(originalCategory, categoryGroupName, payeeName);
+          mappedCategory = mapped.category;
+          if (!mapped.confident) {
             status = 'needs_review';
-            mappedCategory = 'overig';
-            issueMessage = 'Geen categorie in Actual Budget — controleer de uitgavencategorie.';
+            issueMessage = `Categorie "${originalCategory || payeeName || 'onbekend'}" niet automatisch herkend.`;
             needsReviewCount += 1;
           } else {
-            const mapped = mapExpenseCategory(originalCategory);
-            mappedCategory = mapped.category;
-            if (!mapped.confident) {
-              status = 'needs_review';
-              issueMessage = `Categorie "${originalCategory}" niet automatisch herkend — kies een categorie.`;
-              needsReviewCount += 1;
-            } else {
-              readyCount += 1;
-            }
+            readyCount += 1;
           }
         }
 
@@ -395,43 +466,92 @@ export function parseActualBudgetZip(zipBuffer: Buffer): ActualBudgetParseResult
       }
 
       const accounts: ActualAccountSummary[] = Array.from(accountMap.entries()).map(([id, info]) => {
-        const lower = info.name.toLowerCase();
-        let suggestedType: ActualAccountSummary['suggestedType'] = 'overig';
-        if (/spaar|saving|livret/.test(lower)) suggestedType = 'spaarboekje';
-        else if (/termijn/.test(lower)) suggestedType = 'termijnrekening';
-        else if (/pensioen|pension/.test(lower)) suggestedType = 'pensioensparen';
-        else if (/beleg|invest|etf|aandeel|broker|degiro|bolero|saxo/.test(lower) || info.offbudget) {
-          suggestedType = 'belegging';
-        }
+        const balanceEur = Math.round(balanceByAcct.get(id) ?? 0) / 100;
+        const { suggestedType, recommendedInclude } = classifyAccount(
+          info.name,
+          info.offbudget,
+          info.closed,
+          balanceEur,
+        );
         return {
           id,
           name: info.name,
           offbudget: info.offbudget,
           closed: info.closed,
-          balanceEur: Math.round(balanceByAcct.get(id) ?? 0) / 100,
+          balanceEur,
           suggestedType,
+          recommendedInclude,
         };
       });
 
-      // Smart aggregation: group thousands of raw transactions into monthly summaries per
-      // (month, targetKind, mappedCategory, originalCategory) while keeping error rows visible
+      // Smart aggregation:
+      // - For incomes and recurring payees (e.g. Materialise NV, Huur), preserve payeeName in the key
+      // - For fuel, group monthly or keep individual fuel entries ready for FuelLog import
+      // - For general expenses, aggregate by (month, mappedCategory, originalCategory)
       const aggMap = new Map<string, ActualParsedTransaction>();
+      const recurringTracker = new Map<
+        string,
+        {
+          kind: 'income_source' | 'expense_definition';
+          name: string;
+          category: string;
+          months: Set<string>;
+          totalAmount: number;
+          count: number;
+        }
+      >();
+
       for (const tx of transactions) {
         if (tx.status === 'transfer') continue;
         if (tx.status === 'error') {
           aggMap.set(`err_${tx.id}`, tx);
           continue;
         }
-        const month = tx.date.slice(0, 7); // YYYY-MM
-        const catLabel = tx.originalCategory || tx.mappedCategory;
-        const key = `${month}__${tx.targetKind}__${tx.mappedCategory}__${catLabel.toLowerCase()}`;
+        const month = tx.date.slice(0, 7);
+
+        // Track recurring income sources & fixed expense definitions (e.g. Materialise NV, Huur)
+        if (tx.targetKind === 'income' || tx.targetKind === 'expense') {
+          const recName =
+            tx.targetKind === 'income'
+              ? tx.payeeName || tx.originalCategory
+              : tx.originalCategory || tx.payeeName;
+          if (recName && !/starting balance|beginsaldo/i.test(recName)) {
+            const recKey = `${tx.targetKind}__${recName.toLowerCase()}__${tx.mappedCategory}`;
+            const rec = recurringTracker.get(recKey);
+            if (!rec) {
+              recurringTracker.set(recKey, {
+                kind: tx.targetKind === 'income' ? 'income_source' : 'expense_definition',
+                name: recName,
+                category: tx.mappedCategory,
+                months: new Set([month]),
+                totalAmount: tx.amount,
+                count: 1,
+              });
+            } else {
+              rec.months.add(month);
+              rec.totalAmount += tx.amount;
+              rec.count += 1;
+            }
+          }
+        }
+
+        const groupIdentity =
+          tx.targetKind === 'income'
+            ? tx.payeeName || tx.originalCategory || tx.mappedCategory
+            : tx.originalCategory || tx.mappedCategory;
+        const key = `${month}__${tx.targetKind}__${tx.mappedCategory}__${groupIdentity.toLowerCase()}`;
         const existing = aggMap.get(key);
         if (!existing) {
           aggMap.set(key, {
             ...tx,
             id: `agg_${key}`,
-            date: `${month}-01`,
-            payeeName: catLabel ? `${catLabel} (${month})` : tx.payeeName,
+            date: tx.targetKind === 'fuel' ? tx.date : `${month}-01`,
+            payeeName:
+              tx.targetKind === 'income'
+                ? tx.payeeName || `${groupIdentity} (${month})`
+                : groupIdentity
+                  ? `${groupIdentity} (${month})`
+                  : tx.payeeName,
             sourceCount: 1,
             notes: `Geaggregeerd uit 1 transactie (${tx.accountName})`,
           });
@@ -447,13 +567,31 @@ export function parseActualBudgetZip(zipBuffer: Buffer): ActualBudgetParseResult
           }
         }
       }
+
       const aggregatedTransactions = Array.from(aggMap.values()).sort((a, b) =>
         b.date.localeCompare(a.date),
       );
 
+      const recurringCandidates: ActualRecurringCandidate[] = Array.from(
+        recurringTracker.entries(),
+      )
+        .filter(([, r]) => r.months.size >= 2)
+        .map(([key, r]) => ({
+          id: `rec_${Buffer.from(key).toString('hex').slice(0, 16)}`,
+          kind: r.kind,
+          name: r.name.slice(0, 120),
+          category: r.category,
+          amount: Math.round((r.totalAmount / r.count) * 100) / 100,
+          frequency: 'maandelijks' as const,
+          monthsSeen: r.months.size,
+        }))
+        .sort((a, b) => b.monthsSeen - a.monthsSeen || b.amount - a.amount)
+        .slice(0, 30);
+
       return {
         budgetName,
         accounts,
+        recurringCandidates,
         transactions,
         aggregatedTransactions,
         stats: {
@@ -464,6 +602,7 @@ export function parseActualBudgetZip(zipBuffer: Buffer): ActualBudgetParseResult
           needsReviewCount,
           transferCount,
           errorCount,
+          fuelCount,
         },
       };
     } finally {

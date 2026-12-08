@@ -5,10 +5,21 @@ export interface ActualAccountSummary {
   closed: boolean;
   balanceEur: number;
   suggestedType: 'spaarboekje' | 'termijnrekening' | 'pensioensparen' | 'belegging' | 'overig';
+  recommendedInclude: boolean;
 }
 
 export type ActualImportStatus = 'ready' | 'needs_review' | 'transfer' | 'error';
-export type ActualTargetKind = 'income' | 'expense' | 'skip';
+export type ActualTargetKind = 'income' | 'expense' | 'fuel' | 'skip';
+
+export interface ActualRecurringCandidate {
+  id: string;
+  kind: 'income_source' | 'expense_definition';
+  name: string;
+  category: string;
+  amount: number;
+  frequency: 'maandelijks' | 'driemaandelijks' | 'jaarlijks';
+  monthsSeen: number;
+}
 
 export interface ActualParsedTransaction {
   id: string;
@@ -30,6 +41,7 @@ export interface ActualParsedTransaction {
 export interface ActualBudgetParseResult {
   budgetName: string;
   accounts: ActualAccountSummary[];
+  recurringCandidates: ActualRecurringCandidate[];
   transactions: ActualParsedTransaction[];
   aggregatedTransactions: ActualParsedTransaction[];
   stats: {
@@ -40,5 +52,6 @@ export interface ActualBudgetParseResult {
     needsReviewCount: number;
     transferCount: number;
     errorCount: number;
+    fuelCount: number;
   };
 }

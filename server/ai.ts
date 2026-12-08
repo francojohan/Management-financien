@@ -676,7 +676,7 @@ export interface ActualAiInterpretation {
   }>;
   categoryMappings: Array<{
     key: string;
-    targetKind: 'income' | 'expense' | 'skip';
+    targetKind: 'income' | 'expense' | 'fuel' | 'skip';
     mappedCategory: string;
   }>;
   provider: AiProviderType;
@@ -701,15 +701,16 @@ export async function interpretActualBudgetWithAi(
 ): Promise<ActualAiInterpretation> {
   const prompt = [
     'Je helpt de gebruiker bij het importeren van een Actual Budget ZIP-export naar VermogenBeheer.',
-    'Gebruik alle metadata (rekeningnamen, offbudget/closed vlaggen, categoriegroepen, categorienamen, begunstigden en bedragen) om elke rekening en categorie zo logisch mogelijk te koppelen.',
-    'Geldige spaarproduct-types: "spaarboekje", "termijnrekening", "pensioensparen", "belegging", "overig".',
+    'Gebruik alle metadata (rekeningnamen zoals Santander/Pensioensparen/DEGIRO, offbudget/closed vlaggen, categoriegroepen, categorienamen, begunstigden zoals werkgevers bv. Materialise NV, brandstof/tanken, en bedragen) om elke rekening en categorie logisch te koppelen.',
+    'Geldige spaarproduct-types: "spaarboekje" (ook Santander/spaarrekeningen), "termijnrekening", "pensioensparen", "belegging" (ook DEGIRO/aandelen/ETF), "overig".',
     'Geldige inkomstencategorieën: "loon", "pensioen", "onderhoudsgeld", "uitkering_kinderbijslag", "dividend_rente", "diverse", "huur", "seizoensverhuur", "energie", "parking_garage", "subsidie_premie", "overig".',
-    'Geldige uitgavencategorieën: "gas", "elektriciteit", "water", "internet_telecom", "verzekering", "rijbelasting", "onderhoud", "herstelling", "belasting_ki", "overig".',
+    'Geldige uitgavencategorieën: "gas", "elektriciteit", "water", "internet_telecom", "verzekering", "rijbelasting", "onderhoud", "herstelling", "belasting_ki", "overig" (ook huur/vaste kosten/boodschappen).',
+    'Voor tankbeurten/brandstof: gebruik targetKind "fuel" en mappedCategory "brandstof".',
     'Antwoord UITSLUITEND als geldig JSON zonder markdown-codeblok:',
-    '{"summary":"Korte Vlaams-Nederlandse samenvatting van het budget en wat je hebt gekoppeld","accountMappings":[{"id":"...","include":true,"productType":"..."}],"categoryMappings":[{"key":"...","targetKind":"income|expense|skip","mappedCategory":"..."}]}',
+    '{"summary":"Korte Vlaams-Nederlandse samenvatting van het budget en wat je hebt gekoppeld","accountMappings":[{"id":"...","include":true,"productType":"..."}],"categoryMappings":[{"key":"...","targetKind":"income|expense|fuel|skip","mappedCategory":"..."}]}',
     '',
     'ACTUAL BUDGET METADATA:',
-    JSON.stringify(payload).slice(0, 14000),
+    JSON.stringify(payload).slice(0, 12000),
   ].join('\n');
 
   const chatRes = await runAiChat(

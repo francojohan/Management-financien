@@ -2,9 +2,11 @@ import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Archive,
+  Car,
   CheckCircle2,
   FileWarning,
   RefreshCw,
+  Repeat,
   Sparkles,
   Upload,
   XCircle,
@@ -21,9 +23,10 @@ import {
   ExpenseCategory,
   INCOME_CATEGORY_LABELS,
   IncomeCategory,
+  SAVINGS_TYPE_LABELS,
 } from '../types/finance';
 
-type FilterMode = 'all' | 'issues' | 'income' | 'expense' | 'transfer';
+type FilterMode = 'all' | 'issues' | 'income' | 'expense' | 'fuel' | 'transfer';
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -33,8 +36,15 @@ export function ActualBudgetImportPanel() {
     parseActualBudgetZip,
     importIncomeEntries,
     importExpenseEntries,
+    importFuelLogs,
     addSavingsProduct,
+    addIncomeSource,
+    addExpenseDefinition,
+    addVehicle,
     savingsProducts,
+    incomeSources,
+    expenseDefinitions,
+    vehicles,
     showToast,
   } = useFinance();
 
@@ -45,6 +55,8 @@ export function ActualBudgetImportPanel() {
   const [granularity, setGranularity] = useState<'aggregated' | 'raw'>('aggregated');
   const [rows, setRows] = useState<ActualParsedTransaction[]>([]);
   const [selectedAccountIds, setSelectedAccountIds] = useState<Set<string>>(new Set());
+  const [selectedRecurringIds, setSelectedRecurringIds] = useState<Set<string>>(new Set());
+  const [selectedVehicleId, setSelectedVehicleId] = useState<string>('');
   const [importingAccounts, setImportingAccounts] = useState(false);
   const [filter, setFilter] = useState<FilterMode>('all');
   const [importing, setImporting] = useState(false);
@@ -177,7 +189,7 @@ export function ActualBudgetImportPanel() {
           updatedAccounts
             .filter((a) => {
               const m = acctMap.get(a.id);
-              return m ? m.include : !a.closed && Math.abs(a.balanceEur) > 0;
+              return m ? m.include : a.recommendedInclude;
             })
             .map((a) => a.id),
         ),
@@ -189,8 +201,8 @@ export function ActualBudgetImportPanel() {
     } catch (err) {
       setAiNote(
         err instanceof Error
-          ? `Automatische AI-koppeling overgeslagen: ${err.message}`
-          : 'Automatische AI-koppeling overgeslagen.',
+          ? `AI-koppeling overgeslagen: ${err.message}`
+          : 'AI-koppeling overgeslagen.',
       );
     } finally {
       setAiInterpreting(false);
@@ -213,12 +225,12 @@ export function ActualBudgetImportPanel() {
       setAiSummary(null);
       setAiNote(null);
       setSelectedAccountIds(
-        new Set(
-          parsed.accounts
-            .filter((a) => !a.closed && Math.abs(a.balanceEur) > 0)
-            .map((a) => a.id),
-        ),
+        new Set(parsed.accounts.filter((a) => a.recommendedInclude).map((a) => a.id)),
       );
+      setSelectedRecurringIds(new Set(parsed.recurringCandidates.map((r) => r.id)));
+      if (!selectedVehicleId && vehicles.length > 0) {
+        setSelectedVehicleId(vehicles[0].id);
+      }
       const hasIssues = parsed.aggregatedTransactions.some(
         (r) => r.status === 'needs_review' || r.status === 'error',
       );
@@ -242,9 +254,12 @@ export function ActualBudgetImportPanel() {
       prev.map((row) => {
         if (row.id !== id) return row;
         const next = { ...row, ...patch };
-        // Re-evaluate row validity after user edit
         if (next.targetKind === 'skip') {
-          return { ...next, status: row.status === 'transfer' ? 'transfer' : 'ready', issueMessage: null };
+          return {
+            ...next,
+            status: row.status === 'transfer' ? 'transfer' : 'ready',
+            issueMessage: null,
+          };
         }
         if (!DATE_RE.test(next.date)) {
           return {
@@ -268,6 +283,7 @@ export function ActualBudgetImportPanel() {
   const counts = useMemo(() => {
     let incomeReady = 0;
     let expenseReady = 0;
+    let fuelReady = 0;
     let issues = 0;
     let transfers = 0;
     let skipped = 0;
@@ -280,9 +296,10 @@ export function ActualBudgetImportPanel() {
       } else if (DATE_RE.test(r.date) && r.amount > 0) {
         if (r.targetKind === 'income') incomeReady += 1;
         else if (r.targetKind === 'expense') expenseReady += 1;
+        else if (r.targetKind === 'fuel') fuelReady += 1;
       }
     }
-    return { incomeReady, expenseReady, issues, transfers, skipped };
+    return { incomeReady, expenseReady, fuelReady, issues, transfers, skipped };
   }, [rows]);
 
   const filteredRows = useMemo(() => {
@@ -290,6 +307,7 @@ export function ActualBudgetImportPanel() {
       if (filter === 'issues') return r.status === 'needs_review' || r.status === 'error';
       if (filter === 'income') return r.targetKind === 'income';
       if (filter === 'expense') return r.targetKind === 'expense';
+      if (filter === 'fuel') return r.targetKind === 'fuel';
       if (filter === 'transfer') return r.status === 'transfer';
       return true;
     });
@@ -304,37 +322,48 @@ export function ActualBudgetImportPanel() {
     setFilter(hasIssues ? 'issues' : 'all');
   };
 
-  const handleImportAccounts = async () => {
-    if (!result) return;
+  const importSelectedAccounts = async (): Promise<number> => {
+    if (!result) return 0;
     const existingNames = new Set(savingsProducts.map((p) => p.name.trim().toLowerCase()));
     const toAdd = result.accounts.filter(
       (a) => selectedAccountIds.has(a.id) && !existingNames.has(a.name.trim().toLowerCase()),
     );
-    if (toAdd.length === 0) {
-      showToast('Alle geselecteerde rekeningen bestaan al in uw spaarproducten.');
-      return;
+    for (const acc of toAdd) {
+      await addSavingsProduct({
+        name: acc.name,
+        institution: acc.name,
+        productType: acc.suggestedType,
+        initialBalance: acc.balanceEur,
+        currentBalance: acc.balanceEur,
+        expectedReturnRate:
+          acc.suggestedType === 'belegging'
+            ? 6.5
+            : acc.suggestedType === 'pensioensparen'
+              ? 5.0
+              : 2.0,
+        isMarketTracked: false,
+        tickerSymbol: '',
+        sharesCount: 0,
+        lastQuotePrice: 0,
+        lastQuoteCurrency: 'EUR',
+        lastQuoteDate: '',
+        active: !acc.closed,
+        notes: `Geïmporteerd uit Actual Budget (${result.budgetName})`,
+      });
     }
+    return toAdd.length;
+  };
+
+  const handleImportAccountsOnly = async () => {
     setImportingAccounts(true);
+    setImportError(null);
     try {
-      for (const acc of toAdd) {
-        await addSavingsProduct({
-          name: acc.name,
-          institution: 'Actual Budget',
-          productType: acc.suggestedType,
-          initialBalance: acc.balanceEur,
-          currentBalance: acc.balanceEur,
-          expectedReturnRate: acc.suggestedType === 'belegging' ? 6.5 : 1.5,
-          isMarketTracked: false,
-          tickerSymbol: '',
-          sharesCount: 0,
-          lastQuotePrice: 0,
-          lastQuoteCurrency: 'EUR',
-          lastQuoteDate: '',
-          active: !acc.closed,
-          notes: `Geïmporteerd uit Actual Budget (${result.budgetName})`,
-        });
-      }
-      showToast(`${toAdd.length} rekening(en) toegevoegd aan Spaarproducten.`);
+      const added = await importSelectedAccounts();
+      showToast(
+        added > 0
+          ? `${added} rekening(en) toegevoegd aan Spaarproducten.`
+          : 'Alle geselecteerde rekeningen bestaan al.',
+      );
     } catch (err) {
       setImportError(
         err instanceof Error ? err.message : 'Kon rekeningen niet toevoegen aan Spaarproducten.',
@@ -355,7 +384,8 @@ export function ActualBudgetImportPanel() {
     );
   };
 
-  const handleImport = async () => {
+  const handleImportAll = async () => {
+    if (!result) return;
     setImportError(null);
     setImportSummary(null);
 
@@ -389,27 +419,111 @@ export function ActualBudgetImportPanel() {
         notes: [r.accountName, r.originalCategory, r.notes].filter(Boolean).join(' • ').slice(0, 300),
       }));
 
-    if (incomesToImport.length === 0 && expensesToImport.length === 0) {
-      setImportError('Er zijn geen geldige transacties geselecteerd om te importeren.');
-      return;
-    }
+    const fuelRows = rows.filter((r) => r.targetKind === 'fuel' && DATE_RE.test(r.date) && r.amount > 0);
 
     setImporting(true);
     try {
+      const addedAccounts = await importSelectedAccounts();
+
+      // Create selected recurring IncomeSources & ExpenseDefinitions
+      let addedSources = 0;
+      let addedDefs = 0;
+      const existingSourceNames = new Set(incomeSources.map((s) => s.name.trim().toLowerCase()));
+      const existingDefNames = new Set(expenseDefinitions.map((d) => d.name.trim().toLowerCase()));
+
+      for (const rec of result.recurringCandidates) {
+        if (!selectedRecurringIds.has(rec.id)) continue;
+        const lower = rec.name.trim().toLowerCase();
+        if (rec.kind === 'income_source' && !existingSourceNames.has(lower)) {
+          await addIncomeSource({
+            propertyId: '',
+            personId: '',
+            name: rec.name,
+            category: (rec.category in INCOME_CATEGORY_LABELS
+              ? rec.category
+              : 'diverse') as IncomeCategory,
+            defaultAmount: rec.amount,
+            frequency: rec.frequency,
+            active: true,
+            notes: 'Herhaaldelijk patroon uit Actual Budget',
+          });
+          existingSourceNames.add(lower);
+          addedSources += 1;
+        } else if (rec.kind === 'expense_definition' && !existingDefNames.has(lower)) {
+          await addExpenseDefinition({
+            propertyId: '',
+            vehicleId: '',
+            name: rec.name,
+            category: (rec.category in EXPENSE_CATEGORY_LABELS
+              ? rec.category
+              : 'overig') as ExpenseCategory,
+            amount: rec.amount,
+            frequency: rec.frequency,
+            active: true,
+            notes: 'Herhaaldelijk patroon uit Actual Budget',
+          });
+          existingDefNames.add(lower);
+          addedDefs += 1;
+        }
+      }
+
       if (incomesToImport.length > 0) {
         await importIncomeEntries(incomesToImport);
       }
       if (expensesToImport.length > 0) {
         await importExpenseEntries(expensesToImport);
       }
-      const msg = `${incomesToImport.length} inkomsten en ${expensesToImport.length} uitgaven geïmporteerd uit Actual Budget.`;
+
+      let importedFuel = 0;
+      if (fuelRows.length > 0) {
+        let targetVehicle = vehicles.find((v) => v.id === selectedVehicleId) ?? vehicles[0];
+        if (!targetVehicle) {
+          await addVehicle({
+            name: 'Hoofdwagen',
+            licensePlate: '',
+            fuelType: 'benzine',
+            currentOdometer: 0,
+            notes: 'Automatisch aangemaakt bij Actual Budget-import',
+          });
+        }
+        const vehicleIdToUse = targetVehicle?.id || '';
+        const vehicleNameToUse = targetVehicle?.name || 'Hoofdwagen';
+        if (vehicleIdToUse) {
+          await importFuelLogs(
+            fuelRows.map((r) => ({
+              vehicleId: vehicleIdToUse,
+              vehicleName: vehicleNameToUse,
+              date: r.date,
+              odometer: 0,
+              liters: 0,
+              totalCost: r.amount,
+              notes: [r.payeeName, r.notes].filter(Boolean).join(' • ').slice(0, 300),
+            })),
+          );
+          importedFuel = fuelRows.length;
+        }
+      }
+
+      const parts = [
+        addedAccounts > 0 ? `${addedAccounts} spaarproduct(en)` : null,
+        addedSources > 0 ? `${addedSources} inkomstenbron(nen)` : null,
+        addedDefs > 0 ? `${addedDefs} vaste uitgave(n)` : null,
+        incomesToImport.length > 0 ? `${incomesToImport.length} inkomsten` : null,
+        expensesToImport.length > 0 ? `${expensesToImport.length} uitgaven` : null,
+        importedFuel > 0 ? `${importedFuel} tankbeurten` : null,
+      ].filter(Boolean);
+
+      const msg =
+        parts.length > 0
+          ? `Geïmporteerd uit Actual Budget: ${parts.join(', ')}.`
+          : 'Geen nieuwe items om te importeren.';
       setImportSummary(msg);
       showToast(msg);
     } catch (err) {
       setImportError(
         err instanceof Error
           ? err.message
-          : 'Er trad een fout op tijdens het opslaan van de Actual Budget-transacties.',
+          : 'Er trad een fout op tijdens het opslaan van de Actual Budget-gegevens.',
       );
     } finally {
       setImporting(false);
@@ -427,8 +541,8 @@ export function ActualBudgetImportPanel() {
             </h2>
           </div>
           <p className="text-xs text-slate-500 mt-1">
-            Laad een volledige Actual Budget-export (.zip met <code className="text-slate-700">db.sqlite</code>).
-            Onbekende categorieën, overboekingen en fouten kan u hieronder eerst nakijken en aanpassen.
+            Herkent automatisch rekeningen (zoals Santander, Pensioensparen, DEGIRO), loon (bv.
+            Materialise NV), vaste uitgaven (huur, energie) en brandstof/tankbeurten.
           </p>
         </div>
 
@@ -485,13 +599,13 @@ export function ActualBudgetImportPanel() {
 
       {result && (
         <div className="space-y-4">
-          {/* AI Import Assistant Banner */}
+          {/* Manual AI Import Assistant */}
           {authMode === 'standalone' && (
             <div className="p-3.5 rounded-lg bg-indigo-50 border border-indigo-200 space-y-1.5">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5 text-xs font-semibold text-indigo-950">
                   <Sparkles className="w-4 h-4 text-indigo-600" />
-                  <span>AI Import-Assistent</span>
+                  <span>AI Import-Assistent (optioneel)</span>
                 </div>
                 <button
                   type="button"
@@ -518,7 +632,7 @@ export function ActualBudgetImportPanel() {
           )}
 
           {/* Summary Bar */}
-          <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+          <div className="grid grid-cols-2 sm:grid-cols-6 gap-3">
             <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
               <div className="text-[11px] text-slate-500">Budget</div>
               <div className="text-sm font-semibold text-slate-900 truncate">{result.budgetName}</div>
@@ -527,15 +641,19 @@ export function ActualBudgetImportPanel() {
               </div>
             </div>
             <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200">
-              <div className="text-[11px] text-emerald-700">Inkomsten klaar</div>
+              <div className="text-[11px] text-emerald-700">Inkomsten</div>
               <div className="text-lg font-bold text-emerald-900">{counts.incomeReady}</div>
             </div>
             <div className="p-3 rounded-lg bg-blue-50 border border-blue-200">
-              <div className="text-[11px] text-blue-700">Uitgaven klaar</div>
+              <div className="text-[11px] text-blue-700">Uitgaven</div>
               <div className="text-lg font-bold text-blue-900">{counts.expenseReady}</div>
             </div>
+            <div className="p-3 rounded-lg bg-purple-50 border border-purple-200">
+              <div className="text-[11px] text-purple-700">Tankbeurten</div>
+              <div className="text-lg font-bold text-purple-900">{counts.fuelReady}</div>
+            </div>
             <div className="p-3 rounded-lg bg-amber-50 border border-amber-200">
-              <div className="text-[11px] text-amber-700">Actie / controle nodig</div>
+              <div className="text-[11px] text-amber-700">Controle nodig</div>
               <div className="text-lg font-bold text-amber-900">{counts.issues}</div>
             </div>
             <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
@@ -544,39 +662,169 @@ export function ActualBudgetImportPanel() {
             </div>
           </div>
 
-          {/* Granularity Switch (Smart Aggregation vs Raw) */}
-          <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-lg bg-indigo-50/70 border border-indigo-200">
-            <div className="text-xs text-indigo-950">
-              <span className="font-semibold">Weergavemodus:</span>{' '}
+          {/* Accounts -> Spaarproducten */}
+          {result.accounts.length > 0 && (
+            <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-semibold text-slate-800">
+                  1. Rekeningen → Spaarproducten & Beleggingen
+                </div>
+                <button
+                  type="button"
+                  disabled={importingAccounts || selectedAccountIds.size === 0}
+                  onClick={handleImportAccountsOnly}
+                  className="px-2.5 py-1 text-[11px] font-medium text-indigo-700 bg-white border border-indigo-200 rounded-md hover:bg-indigo-50 disabled:opacity-50"
+                >
+                  {importingAccounts
+                    ? 'Opslaan...'
+                    : `Alleen ${selectedAccountIds.size} rekening(en) opslaan`}
+                </button>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {result.accounts.map((acc) => {
+                  const checked = selectedAccountIds.has(acc.id);
+                  return (
+                    <label
+                      key={acc.id}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs cursor-pointer ${
+                        checked
+                          ? 'bg-indigo-50 border-indigo-300 text-indigo-950'
+                          : 'bg-white border-slate-200 text-slate-700'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={(e) => {
+                          setSelectedAccountIds((prev) => {
+                            const next = new Set(prev);
+                            if (e.target.checked) next.add(acc.id);
+                            else next.delete(acc.id);
+                            return next;
+                          });
+                        }}
+                        className="rounded border-slate-300"
+                      />
+                      <span className="font-medium">{acc.name}</span>
+                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-white border border-slate-200 text-slate-600">
+                        {SAVINGS_TYPE_LABELS[acc.suggestedType]}
+                      </span>
+                      <span className="text-slate-500">({formatEUR(acc.balanceEur)})</span>
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Detected Recurring Sources & Fixed Expenses */}
+          {result.recurringCandidates.length > 0 && (
+            <div className="p-3.5 rounded-lg bg-emerald-50/50 border border-emerald-200 space-y-2">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-emerald-950">
+                <Repeat className="w-4 h-4 text-emerald-600" />
+                <span>
+                  2. Gedetecteerde vaste inkomstenbronnen & vaste uitgaven (≥ 2 maanden)
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {result.recurringCandidates.map((rec) => {
+                  const checked = selectedRecurringIds.has(rec.id);
+                  return (
+                    <label
+                      key={rec.id}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs cursor-pointer ${
+                        checked
+                          ? 'bg-white border-emerald-400 text-slate-900'
+                          : 'bg-white/60 border-slate-200 text-slate-500'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={(e) => {
+                          setSelectedRecurringIds((prev) => {
+                            const next = new Set(prev);
+                            if (e.target.checked) next.add(rec.id);
+                            else next.delete(rec.id);
+                            return next;
+                          });
+                        }}
+                        className="rounded border-slate-300"
+                      />
+                      <span className="font-medium">{rec.name}</span>
+                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">
+                        {rec.kind === 'income_source' ? 'Inkomstenbron' : 'Vaste uitgave'}
+                      </span>
+                      <span className="text-slate-600">~{formatEUR(rec.amount)}/mnd</span>
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Vehicle Selector for Fuel Logs */}
+          {counts.fuelReady > 0 && (
+            <div className="p-3 rounded-lg bg-purple-50 border border-purple-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2 text-purple-950 font-medium">
+                <Car className="w-4 h-4 text-purple-600" />
+                <span>{counts.fuelReady} tankbeurten koppelen aan voertuig:</span>
+              </div>
+              {vehicles.length > 0 ? (
+                <select
+                  value={selectedVehicleId || vehicles[0].id}
+                  onChange={(e) => setSelectedVehicleId(e.target.value)}
+                  className="px-2.5 py-1 rounded-md border border-purple-300 bg-white text-xs"
+                >
+                  {vehicles.map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {v.name}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <span className="text-purple-800">
+                  Er wordt automatisch een voertuig ("Hoofdwagen") aangemaakt bij import.
+                </span>
+              )}
+            </div>
+          )}
+
+          {/* Granularity Switch */}
+          <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-lg bg-slate-50 border border-slate-200">
+            <div className="text-xs text-slate-800">
+              <span className="font-semibold">3. Transacties:</span>{' '}
               {granularity === 'aggregated'
-                ? `Slimme maandelijkse samenvatting (${result.stats.aggregatedRows} groepen uit ${result.stats.totalRows} transacties)`
+                ? `Slimme samenvatting (${result.stats.aggregatedRows} groepen uit ${result.stats.totalRows} transacties)`
                 : `Alle losse transacties (${result.stats.totalRows} rijen)`}
             </div>
             <div className="flex gap-1.5">
               <button
                 type="button"
                 onClick={() => switchGranularity('aggregated')}
-                className={`px-2.5 py-1 text-xs font-medium rounded-md border ${granularity === 'aggregated'
-                    ? 'bg-indigo-600 text-white border-indigo-600'
-                    : 'bg-white text-indigo-800 border-indigo-200'
-                  }`}
+                className={`px-2.5 py-1 text-xs font-medium rounded-md border ${
+                  granularity === 'aggregated'
+                    ? 'bg-slate-900 text-white border-slate-900'
+                    : 'bg-white text-slate-700 border-slate-200'
+                }`}
               >
                 Slimme samenvatting ({result.stats.aggregatedRows})
               </button>
               <button
                 type="button"
                 onClick={() => switchGranularity('raw')}
-                className={`px-2.5 py-1 text-xs font-medium rounded-md border ${granularity === 'raw'
-                    ? 'bg-indigo-600 text-white border-indigo-600'
-                    : 'bg-white text-indigo-800 border-indigo-200'
-                  }`}
+                className={`px-2.5 py-1 text-xs font-medium rounded-md border ${
+                  granularity === 'raw'
+                    ? 'bg-slate-900 text-white border-slate-900'
+                    : 'bg-white text-slate-700 border-slate-200'
+                }`}
               >
                 Losse transacties ({result.stats.totalRows})
               </button>
             </div>
           </div>
 
-          {/* Filter & Action Toolbar */}
+          {/* Filter & Import Toolbar */}
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap gap-1.5">
               {(
@@ -585,6 +833,7 @@ export function ActualBudgetImportPanel() {
                   { id: 'issues', label: `Te controleren (${counts.issues})` },
                   { id: 'income', label: `Inkomsten (${counts.incomeReady})` },
                   { id: 'expense', label: `Uitgaven (${counts.expenseReady})` },
+                  { id: 'fuel', label: `Tankbeurten (${counts.fuelReady})` },
                   { id: 'transfer', label: `Overboekingen (${counts.transfers})` },
                 ] as { id: FilterMode; label: string }[]
               ).map((tab) => (
@@ -592,10 +841,11 @@ export function ActualBudgetImportPanel() {
                   key={tab.id}
                   type="button"
                   onClick={() => setFilter(tab.id)}
-                  className={`px-2.5 py-1.5 text-xs font-medium rounded-lg border ${filter === tab.id
+                  className={`px-2.5 py-1.5 text-xs font-medium rounded-lg border ${
+                    filter === tab.id
                       ? 'bg-slate-900 text-white border-slate-900'
                       : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-                    }`}
+                  }`}
                 >
                   {tab.label}
                 </button>
@@ -614,14 +864,12 @@ export function ActualBudgetImportPanel() {
               )}
               <button
                 type="button"
-                disabled={importing || counts.incomeReady + counts.expenseReady === 0}
-                onClick={handleImport}
+                disabled={importing}
+                onClick={handleImportAll}
                 className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-emerald-600 rounded-lg hover:bg-emerald-700 disabled:opacity-50"
               >
                 <CheckCircle2 className="w-3.5 h-3.5" />
-                {importing
-                  ? 'Bezig met importeren...'
-                  : `Importeer ${counts.incomeReady + counts.expenseReady} transacties`}
+                {importing ? 'Bezig met importeren...' : 'Importeer alles logisch'}
               </button>
             </div>
           </div>
@@ -696,9 +944,11 @@ export function ActualBudgetImportPanel() {
                       {row.issueMessage && (
                         <div className="text-[11px] text-amber-700 mt-0.5">{row.issueMessage}</div>
                       )}
-                      {!row.issueMessage && row.originalCategory && (
+                      {!row.issueMessage && (row.originalCategory || row.categoryGroupName) && (
                         <div className="text-[11px] text-slate-400 mt-0.5">
-                          {row.accountName} • {row.originalCategory}
+                          {row.accountName}
+                          {row.categoryGroupName ? ` • ${row.categoryGroupName}` : ''}
+                          {row.originalCategory ? ` • ${row.originalCategory}` : ''}
                         </div>
                       )}
                     </td>
@@ -724,7 +974,9 @@ export function ActualBudgetImportPanel() {
                               ? 'diverse'
                               : nextKind === 'expense'
                                 ? 'overig'
-                                : row.mappedCategory;
+                                : nextKind === 'fuel'
+                                  ? 'brandstof'
+                                  : row.mappedCategory;
                           updateRow(row.id, {
                             targetKind: nextKind,
                             mappedCategory: defaultCat,
@@ -734,6 +986,7 @@ export function ActualBudgetImportPanel() {
                       >
                         <option value="income">Inkomst</option>
                         <option value="expense">Uitgave</option>
+                        <option value="fuel">Tankbeurt</option>
                         <option value="skip">Overslaan</option>
                       </select>
                     </td>
@@ -762,6 +1015,8 @@ export function ActualBudgetImportPanel() {
                             </option>
                           ))}
                         </select>
+                      ) : row.targetKind === 'fuel' ? (
+                        <span className="text-purple-700 font-medium">Brandstof</span>
                       ) : (
                         <span className="text-slate-400">—</span>
                       )}
@@ -772,61 +1027,11 @@ export function ActualBudgetImportPanel() {
             </table>
             {filteredRows.length > 250 && (
               <div className="p-2.5 text-center text-[11px] text-slate-500 bg-slate-50 border-t border-slate-200">
-                Toont de eerste 250 van {filteredRows.length} rijen in deze filter (alle geselecteerde
-                rijen worden wel geïmporteerd). Gebruik de filterknoppen om specifieke problemen te bekijken.
+                Toont de eerste 250 van {filteredRows.length} rijen in deze filter (alle
+                geselecteerde rijen worden wel geïmporteerd).
               </div>
             )}
           </div>
-
-          {result.accounts.length > 0 && (
-            <div className="pt-3 border-t border-slate-100 space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="text-xs font-medium text-slate-700">
-                  Rekeningen in Actual Budget-export (importeer als Spaarproduct):
-                </div>
-                <button
-                  type="button"
-                  disabled={importingAccounts || selectedAccountIds.size === 0}
-                  onClick={handleImportAccounts}
-                  className="px-3 py-1.5 text-xs font-medium text-indigo-700 bg-indigo-50 border border-indigo-200 rounded-lg hover:bg-indigo-100 disabled:opacity-50"
-                >
-                  {importingAccounts
-                    ? 'Rekeningen opslaan...'
-                    : `Importeer ${selectedAccountIds.size} geselecteerde rekening(en)`}
-                </button>
-              </div>
-              <div className="flex flex-wrap gap-2">
-                {result.accounts.map((acc) => {
-                  const checked = selectedAccountIds.has(acc.id);
-                  return (
-                    <label
-                      key={acc.id}
-                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs cursor-pointer ${checked
-                          ? 'bg-indigo-50 border-indigo-300 text-indigo-950'
-                          : 'bg-slate-50 border-slate-200 text-slate-700'
-                        }`}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={(e) => {
-                          setSelectedAccountIds((prev) => {
-                            const next = new Set(prev);
-                            if (e.target.checked) next.add(acc.id);
-                            else next.delete(acc.id);
-                            return next;
-                          });
-                        }}
-                        className="rounded border-slate-300"
-                      />
-                      <span className="font-medium">{acc.name}</span>
-                      <span className="text-slate-500">({formatEUR(acc.balanceEur)})</span>
-                    </label>
-                  );
-                })}
-              </div>
-            </div>
-          )}
         </div>
       )}
     </div>
