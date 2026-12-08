@@ -9,42 +9,54 @@ import type {
   WealthTimeframe,
 } from '../types/finance';
 
+const eurFormatterCache = new Map<number, Intl.NumberFormat>();
+const eurPerKmFormatter = new Intl.NumberFormat('nl-BE', {
+  style: 'currency',
+  currency: 'EUR',
+  minimumFractionDigits: 3,
+  maximumFractionDigits: 3,
+});
+const kmFormatter = new Intl.NumberFormat('nl-BE');
+const dateNLFormatter = new Intl.DateTimeFormat('nl-BE', {
+  day: '2-digit',
+  month: 'short',
+  year: 'numeric',
+});
+const monthShortFormatter = new Intl.DateTimeFormat('nl-BE', {
+  month: 'short',
+  year: '2-digit',
+});
+
 export function formatEUR(value: number, decimals = 2): string {
   const safe = Number.isFinite(value) ? value : 0;
-  return new Intl.NumberFormat('nl-BE', {
-    style: 'currency',
-    currency: 'EUR',
-    minimumFractionDigits: decimals,
-    maximumFractionDigits: decimals,
-  }).format(safe);
+  let fmt = eurFormatterCache.get(decimals);
+  if (!fmt) {
+    fmt = new Intl.NumberFormat('nl-BE', {
+      style: 'currency',
+      currency: 'EUR',
+      minimumFractionDigits: decimals,
+      maximumFractionDigits: decimals,
+    });
+    eurFormatterCache.set(decimals, fmt);
+  }
+  return fmt.format(safe);
 }
 
 export function formatEURPerKm(value: number): string {
   if (!Number.isFinite(value) || value <= 0) return '—';
-  return (
-    new Intl.NumberFormat('nl-BE', {
-      style: 'currency',
-      currency: 'EUR',
-      minimumFractionDigits: 3,
-      maximumFractionDigits: 3,
-    }).format(value) + ' / km'
-  );
+  return eurPerKmFormatter.format(value) + ' / km';
 }
 
 export function formatKm(value: number): string {
   const safe = Number.isFinite(value) ? Math.round(value) : 0;
-  return `${new Intl.NumberFormat('nl-BE').format(safe)} km`;
+  return `${kmFormatter.format(safe)} km`;
 }
 
 export function formatDateNL(isoDate: string): string {
   if (!isoDate || !/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return isoDate || '—';
   const [y, m, d] = isoDate.split('-').map(Number);
   const dt = new Date(y, m - 1, d);
-  return new Intl.DateTimeFormat('nl-BE', {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-  }).format(dt);
+  return dateNLFormatter.format(dt);
 }
 
 export function getTodayISO(): string {
@@ -72,7 +84,7 @@ export function formatMonthShort(ym: string): string {
   const [y, m] = ym.split('-').map(Number);
   if (!y || !m) return ym;
   const dt = new Date(y, m - 1, 1);
-  return new Intl.DateTimeFormat('nl-BE', { month: 'short', year: '2-digit' }).format(dt);
+  return monthShortFormatter.format(dt);
 }
 
 export function sanitizeString(value: string, maxLength: number): string {

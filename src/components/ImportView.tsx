@@ -6,8 +6,10 @@ import {
   FileJson,
   FileSpreadsheet,
   RotateCcw,
+  Trash2,
   Upload,
 } from 'lucide-react';
+import { ActualBudgetImportPanel } from './ActualBudgetImportPanel';
 import { useFinance } from '../context/FinanceContext';
 import {
   countBackupRecords,
@@ -75,6 +77,7 @@ export function ImportView() {
     fuelLogs,
     showToast,
     restoreBackupFromJSON,
+    resetWorkspace,
     importIncomeEntries,
     importSavingsReturns,
     importExpenseEntries,
@@ -85,6 +88,9 @@ export function ImportView() {
   const [restoringJson, setRestoringJson] = useState(false);
   const [restoreError, setRestoreError] = useState<string | null>(null);
   const [restoreDoneCount, setRestoreDoneCount] = useState<number | null>(null);
+  const [confirmReset, setConfirmReset] = useState(false);
+  const [resetting, setResetting] = useState(false);
+  const [resetError, setResetError] = useState<string | null>(null);
 
   const backupSnapshot = useMemo(
     () => ({
@@ -431,7 +437,71 @@ export function ImportView() {
             </span>
           </div>
         )}
+
+        {/* Reset / Delete All Data */}
+        <div className="pt-4 border-t border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <div className="text-xs text-slate-600">
+            <span className="font-semibold text-slate-800">Opnieuw beginnen?</span> Wis alle
+            financiële gegevens (inkomsten, uitgaven, spaarproducten, vastgoed en voertuigen) in
+            dit account. Uw login en AI-instellingen blijven bewaard.
+          </div>
+          {!confirmReset ? (
+            <button
+              type="button"
+              onClick={() => {
+                setResetError(null);
+                setConfirmReset(true);
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-red-700 bg-red-50 border border-red-200 rounded-lg hover:bg-red-100 shrink-0 cursor-pointer"
+            >
+              <Trash2 className="w-4 h-4" />
+              Alle gegevens wissen
+            </button>
+          ) : (
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={resetting}
+                onClick={() => setConfirmReset(false)}
+                className="px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50"
+              >
+                Annuleren
+              </button>
+              <button
+                type="button"
+                disabled={resetting}
+                onClick={async () => {
+                  setResetError(null);
+                  setResetting(true);
+                  try {
+                    await resetWorkspace();
+                    setConfirmReset(false);
+                    setRestoreDoneCount(null);
+                  } catch (err) {
+                    setResetError(
+                      err instanceof Error ? err.message : 'Kon gegevens niet wissen.',
+                    );
+                  } finally {
+                    setResetting(false);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-red-600 rounded-lg hover:bg-red-700 disabled:opacity-50 cursor-pointer"
+              >
+                <Trash2 className="w-4 h-4" />
+                {resetting ? 'Bezig met wissen...' : 'Ja, wis alles definitief'}
+              </button>
+            </div>
+          )}
+        </div>
+        {resetError && (
+          <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700">
+            {resetError}
+          </div>
+        )}
       </section>
+
+      {/* Actual Budget ZIP Export Importer */}
+      <ActualBudgetImportPanel />
 
       {/* Step 1: Select Data Type & Upload File */}
       <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-6">

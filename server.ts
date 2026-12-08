@@ -3,6 +3,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import {
+  type AiAction,
+  generateSectionInsight,
+  getAiSettings,
+  runAiChat,
+  saveAiSettings,
+  toPublicAiSettings,
+} from './server/ai.ts';
+import { parseActualBudgetZip } from './server/actualBudget.ts';
+import {
   checkLoginRateLimit,
   clearFailedLogin,
   generateSessionToken,
@@ -94,8 +103,27 @@ interface MarketQuotePayload {
 
 const QUOTE_CACHE_TTL_MS = 30_000;
 const FX_CACHE_TTL_MS = 5 * 60_000;
+const MAX_CACHE_ENTRIES = 500;
 const quoteCache = new Map<string, { expiresAt: number; quote: MarketQuotePayload }>();
 const fxCache = new Map<string, { expiresAt: number; rate: number }>();
+
+function setBoundedCache<V extends { expiresAt: number }>(
+  cache: Map<string, V>,
+  key: string,
+  value: V,
+): void {
+  if (cache.size >= MAX_CACHE_ENTRIES && !cache.has(key)) {
+    const now = Date.now();
+    for (const [k, v] of cache) {
+      if (v.expiresAt <= now) cache.delete(k);
+    }
+    if (cache.size >= MAX_CACHE_ENTRIES) {
+      const oldestKey = cache.keys().next().value;
+      if (oldestKey !== undefined) cache.delete(oldestKey);
+    }
+  }
+  cache.set(key, value);
+}
 
 function makeId(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}_${crypto.randomBytes(5).toString('hex')}`;
@@ -195,7 +223,7 @@ async function getFxRateToEur(currency: string): Promise<number> {
     const meta = await fetchYahooChartMeta(`${upper}EUR=X`);
     const rate = meta?.regularMarketPrice;
     if (typeof rate === 'number' && Number.isFinite(rate) && rate > 0) {
-      fxCache.set(upper, { expiresAt: now + FX_CACHE_TTL_MS, rate });
+      setBoundedCache(fxCache, upper, { expiresAt: now + FX_CACHE_TTL_MS, rate });
       return rate;
     }
   } catch {
@@ -259,19 +287,61 @@ async function fetchMarketQuote(rawSymbol: string): Promise<MarketQuotePayload |
     marketTime,
   };
 
-  quoteCache.set(symbol, { expiresAt: now + QUOTE_CACHE_TTL_MS, quote });
+  setBoundedCache(quoteCache, symbol, { expiresAt: now + QUOTE_CACHE_TTL_MS, quote });
   return quote;
+}
+
+const SESSION_COOKIE_NAME = 'vb_session';
+
+function extractCookieToken(cookieHeader: string | undefined): string {
+  if (!cookieHeader) return '';
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx === -1) continue;
+    const name = part.slice(0, idx).trim();
+    if (name === SESSION_COOKIE_NAME) {
+      return decodeURIComponent(part.slice(idx + 1).trim());
+    }
+  }
+  return '';
+}
+
+function setSessionCookie(req: Request, res: Response, rawToken: string): void {
+  const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';
+  const parts = [
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(rawToken)}`,
+    'Path=/',
+    'HttpOnly',
+    'SameSite=Lax',
+    'Max-Age=86400',
+  ];
+  if (isHttps) parts.push('Secure');
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+function clearSessionCookie(req: Request, res: Response): void {
+  const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';
+  const parts = [
+    `${SESSION_COOKIE_NAME}=`,
+    'Path=/',
+    'HttpOnly',
+    'SameSite=Lax',
+    'Max-Age=0',
+  ];
+  if (isHttps) parts.push('Secure');
+  res.setHeader('Set-Cookie', parts.join('; '));
 }
 
 function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
   const header = req.headers.authorization;
-  if (!header || !header.startsWith('Bearer ')) {
-    res.status(401).json({ error: 'Niet aangemeld.' });
-    return;
+  let rawToken = '';
+  if (header && header.startsWith('Bearer ')) {
+    rawToken = header.slice('Bearer '.length).trim();
+  } else {
+    rawToken = extractCookieToken(req.headers.cookie);
   }
-  const rawToken = header.slice('Bearer '.length).trim();
   if (!rawToken || rawToken.length < 32) {
-    res.status(401).json({ error: 'Ongeldige sessie.' });
+    res.status(401).json({ error: 'Niet aangemeld.' });
     return;
   }
   const tokenHash = hashSessionToken(rawToken);
@@ -295,19 +365,19 @@ function readFullWorkspace(accountId: string) {
 
     const profile = profRow
       ? {
-          id: accountId,
-          ownerId: accountId,
-          initializedDefaults: Boolean(profRow.initialized_defaults),
-          initializedPersons: Boolean(profRow.initialized_persons),
-          currency: 'EUR' as const,
-        }
+        id: accountId,
+        ownerId: accountId,
+        initializedDefaults: Boolean(profRow.initialized_defaults),
+        initializedPersons: Boolean(profRow.initialized_persons),
+        currency: 'EUR' as const,
+      }
       : {
-          id: accountId,
-          ownerId: accountId,
-          initializedDefaults: false,
-          initializedPersons: false,
-          currency: 'EUR' as const,
-        };
+        id: accountId,
+        ownerId: accountId,
+        initializedDefaults: false,
+        initializedPersons: false,
+        currency: 'EUR' as const,
+      };
 
     const persons = (
       db.prepare('SELECT id, name, role, notes FROM persons ORDER BY name ASC').all() as {
@@ -324,15 +394,15 @@ function readFullWorkspace(accountId: string) {
           'SELECT id, name, property_type, address, estimated_value, financial_regime, monthly_mortgage, notes FROM properties ORDER BY name ASC',
         )
         .all() as {
-        id: string;
-        name: string;
-        property_type: string;
-        address: string;
-        estimated_value: number;
-        financial_regime: string;
-        monthly_mortgage: number;
-        notes: string;
-      }[]
+          id: string;
+          name: string;
+          property_type: string;
+          address: string;
+          estimated_value: number;
+          financial_regime: string;
+          monthly_mortgage: number;
+          notes: string;
+        }[]
     ).map((r) => ({
       id: r.id,
       ownerId: accountId,
@@ -351,16 +421,16 @@ function readFullWorkspace(accountId: string) {
           'SELECT id, property_id, person_id, name, category, default_amount, frequency, active, notes FROM income_sources ORDER BY name ASC',
         )
         .all() as {
-        id: string;
-        property_id: string;
-        person_id: string;
-        name: string;
-        category: string;
-        default_amount: number;
-        frequency: string;
-        active: number;
-        notes: string;
-      }[]
+          id: string;
+          property_id: string;
+          person_id: string;
+          name: string;
+          category: string;
+          default_amount: number;
+          frequency: string;
+          active: number;
+          notes: string;
+        }[]
     ).map((r) => ({
       id: r.id,
       ownerId: accountId,
@@ -380,16 +450,16 @@ function readFullWorkspace(accountId: string) {
           'SELECT id, property_id, person_id, category, source_id, source_name, amount, date, notes FROM income_entries ORDER BY date DESC',
         )
         .all() as {
-        id: string;
-        property_id: string;
-        person_id: string;
-        category: string;
-        source_id: string;
-        source_name: string;
-        amount: number;
-        date: string;
-        notes: string;
-      }[]
+          id: string;
+          property_id: string;
+          person_id: string;
+          category: string;
+          source_id: string;
+          source_name: string;
+          amount: number;
+          date: string;
+          notes: string;
+        }[]
     ).map((r) => ({
       id: r.id,
       ownerId: accountId,
@@ -409,20 +479,20 @@ function readFullWorkspace(accountId: string) {
           'SELECT id, name, institution, product_type, initial_balance, current_balance, start_date, notes, ticker, shares, last_price, price_currency, last_price_updated_at FROM savings_products ORDER BY name ASC',
         )
         .all() as {
-        id: string;
-        name: string;
-        institution: string;
-        product_type: string;
-        initial_balance: number;
-        current_balance: number;
-        start_date: string;
-        notes: string;
-        ticker: string;
-        shares: number;
-        last_price: number;
-        price_currency: string;
-        last_price_updated_at: string;
-      }[]
+          id: string;
+          name: string;
+          institution: string;
+          product_type: string;
+          initial_balance: number;
+          current_balance: number;
+          start_date: string;
+          notes: string;
+          ticker: string;
+          shares: number;
+          last_price: number;
+          price_currency: string;
+          last_price_updated_at: string;
+        }[]
     ).map((r) => ({
       id: r.id,
       ownerId: accountId,
@@ -446,16 +516,16 @@ function readFullWorkspace(accountId: string) {
           'SELECT id, product_id, entry_type, year, quarter, date, amount, balance_after, notes FROM savings_returns ORDER BY date DESC',
         )
         .all() as {
-        id: string;
-        product_id: string;
-        entry_type: string;
-        year: number;
-        quarter: number;
-        date: string;
-        amount: number;
-        balance_after: number;
-        notes: string;
-      }[]
+          id: string;
+          product_id: string;
+          entry_type: string;
+          year: number;
+          quarter: number;
+          date: string;
+          amount: number;
+          balance_after: number;
+          notes: string;
+        }[]
     ).map((r) => ({
       id: r.id,
       ownerId: accountId,
@@ -475,16 +545,16 @@ function readFullWorkspace(accountId: string) {
           'SELECT id, name, category, default_amount, frequency, property_id, vehicle_id, active, notes FROM expense_definitions ORDER BY name ASC',
         )
         .all() as {
-        id: string;
-        name: string;
-        category: string;
-        default_amount: number;
-        frequency: string;
-        property_id: string;
-        vehicle_id: string;
-        active: number;
-        notes: string;
-      }[]
+          id: string;
+          name: string;
+          category: string;
+          default_amount: number;
+          frequency: string;
+          property_id: string;
+          vehicle_id: string;
+          active: number;
+          notes: string;
+        }[]
     ).map((r) => ({
       id: r.id,
       ownerId: accountId,
@@ -504,16 +574,16 @@ function readFullWorkspace(accountId: string) {
           'SELECT id, definition_id, name, category, amount, date, property_id, vehicle_id, notes FROM expense_entries ORDER BY date DESC',
         )
         .all() as {
-        id: string;
-        definition_id: string;
-        name: string;
-        category: string;
-        amount: number;
-        date: string;
-        property_id: string;
-        vehicle_id: string;
-        notes: string;
-      }[]
+          id: string;
+          definition_id: string;
+          name: string;
+          category: string;
+          amount: number;
+          date: string;
+          property_id: string;
+          vehicle_id: string;
+          notes: string;
+        }[]
     ).map((r) => ({
       id: r.id,
       ownerId: accountId,
@@ -533,14 +603,14 @@ function readFullWorkspace(accountId: string) {
           'SELECT id, name, license_plate, fuel_type, initial_odometer, purchase_year, notes FROM vehicles ORDER BY name ASC',
         )
         .all() as {
-        id: string;
-        name: string;
-        license_plate: string;
-        fuel_type: string;
-        initial_odometer: number;
-        purchase_year: number;
-        notes: string;
-      }[]
+          id: string;
+          name: string;
+          license_plate: string;
+          fuel_type: string;
+          initial_odometer: number;
+          purchase_year: number;
+          notes: string;
+        }[]
     ).map((r) => ({
       id: r.id,
       ownerId: accountId,
@@ -558,14 +628,14 @@ function readFullWorkspace(accountId: string) {
           'SELECT id, vehicle_id, date, odometer, amount, liters, notes FROM fuel_logs ORDER BY date DESC, odometer DESC',
         )
         .all() as {
-        id: string;
-        vehicle_id: string;
-        date: string;
-        odometer: number;
-        amount: number;
-        liters: number;
-        notes: string;
-      }[]
+          id: string;
+          vehicle_id: string;
+          date: string;
+          odometer: number;
+          amount: number;
+          liters: number;
+          notes: string;
+        }[]
     ).map((r) => ({
       id: r.id,
       ownerId: accountId,
@@ -604,8 +674,8 @@ async function startServer() {
     next();
   });
 
-  // --- LIVE MARKET QUOTES ROUTE (PUBLIC QUOTES, STRICT TICKER ALLOWLIST, NO SSRF) ---
-  app.get('/api/market/quotes', async (req, res) => {
+  // --- LIVE MARKET QUOTES ROUTE (AUTHENTICATED, STRICT TICKER ALLOWLIST, NO SSRF) ---
+  app.get('/api/market/quotes', requireAuth, async (req, res) => {
     try {
       const rawSymbols = typeof req.query.symbols === 'string' ? req.query.symbols : '';
       const rawList = rawSymbols
@@ -692,6 +762,7 @@ async function startServer() {
       const account = createAccount(userCheck.username, displayName, passwordHash);
       const { rawToken, tokenHash } = generateSessionToken();
       createSession(account.id, tokenHash);
+      setSessionCookie(req, res, rawToken);
 
       res.status(201).json({ token: rawToken, account });
     } catch {
@@ -731,6 +802,7 @@ async function startServer() {
       clearFailedLogin(rateKey);
       const { rawToken, tokenHash } = generateSessionToken();
       createSession(record.id, tokenHash);
+      setSessionCookie(req, res, rawToken);
 
       res.json({
         token: rawToken,
@@ -746,10 +818,16 @@ async function startServer() {
     }
   });
 
-  app.post('/api/auth/logout', requireAuth, (req: AuthenticatedRequest, res) => {
-    if (req.sessionTokenHash) {
-      deleteSession(req.sessionTokenHash);
+  app.post('/api/auth/logout', (req: AuthenticatedRequest, res) => {
+    const header = req.headers.authorization;
+    const rawToken =
+      header && header.startsWith('Bearer ')
+        ? header.slice('Bearer '.length).trim()
+        : extractCookieToken(req.headers.cookie);
+    if (rawToken && rawToken.length >= 32) {
+      deleteSession(hashSessionToken(rawToken));
     }
+    clearSessionCookie(req, res);
     res.json({ ok: true });
   });
 
@@ -786,6 +864,7 @@ async function startServer() {
       updateAccountPassword(record.id, newHash);
       const { rawToken, tokenHash } = generateSessionToken();
       createSession(record.id, tokenHash);
+      setSessionCookie(req, res, rawToken);
 
       res.json({ token: rawToken, ok: true });
     } catch {
@@ -936,6 +1015,48 @@ async function startServer() {
       res.json(readFullWorkspace(accountId));
     } catch {
       res.status(500).json({ error: 'Werkruimte initialiseren mislukt.' });
+    }
+  });
+
+  // --- WORKSPACE RESET (DELETE ALL FINANCIAL DATA IN ACCOUNT, KEEP LOGIN & AI SETTINGS) ---
+  app.post('/api/workspace/reset', requireAuth, (req: AuthenticatedRequest, res) => {
+    try {
+      const accountId = req.account!.id;
+      const now = new Date().toISOString();
+
+      withAccountDb(accountId, (db) => {
+        db.exec('BEGIN');
+        try {
+          db.exec(`
+            DELETE FROM persons;
+            DELETE FROM properties;
+            DELETE FROM income_sources;
+            DELETE FROM income_entries;
+            DELETE FROM savings_products;
+            DELETE FROM savings_returns;
+            DELETE FROM expense_definitions;
+            DELETE FROM expense_entries;
+            DELETE FROM vehicles;
+            DELETE FROM fuel_logs;
+          `);
+          db.prepare(
+            `INSERT INTO profile (id, initialized_defaults, initialized_persons, currency, updated_at)
+             VALUES ('main', 1, 1, 'EUR', ?)
+             ON CONFLICT(id) DO UPDATE SET
+               initialized_defaults = 1,
+               initialized_persons = 1,
+               updated_at = excluded.updated_at`,
+          ).run(now);
+          db.exec('COMMIT');
+        } catch (err) {
+          db.exec('ROLLBACK');
+          throw err;
+        }
+      });
+
+      res.json(readFullWorkspace(accountId));
+    } catch {
+      res.status(500).json({ error: 'Kon alle gegevens niet wissen.' });
     }
   });
 
@@ -1872,6 +1993,500 @@ async function startServer() {
       res.status(201).json(readFullWorkspace(accountId));
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Bulk-import mislukt.' });
+    }
+  });
+
+  // --- ACTUAL BUDGET ZIP IMPORT PARSER ---
+  app.post(
+    '/api/import/actual-budget',
+    (req, res, next) => {
+      if (process.env.NODE_ENV === 'production') {
+        requireAuth(req as AuthenticatedRequest, res, next);
+        return;
+      }
+      next();
+    },
+    express.raw({ type: ['application/zip', 'application/octet-stream'], limit: '50mb' }),
+    (req, res) => {
+      try {
+        if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
+          res.status(400).json({ error: 'Geen geldig ZIP-bestand ontvangen.' });
+          return;
+        }
+        const parsed = parseActualBudgetZip(req.body);
+        res.json(parsed);
+      } catch (err) {
+        res.status(400).json({
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Kon het Actual Budget ZIP-bestand niet verwerken.',
+        });
+      }
+    },
+  );
+
+  // --- AI ADVISOR SETTINGS & CHAT ---
+  app.get('/api/ai/settings', requireAuth, (req: AuthenticatedRequest, res) => {
+    try {
+      const settings = getAiSettings(req.account!.id);
+      res.json(toPublicAiSettings(settings));
+    } catch {
+      res.status(500).json({ error: 'Kon AI-instellingen niet laden.' });
+    }
+  });
+
+  app.put('/api/ai/settings', requireAuth, (req: AuthenticatedRequest, res) => {
+    try {
+      const updated = saveAiSettings(req.account!.id, req.body ?? {});
+      res.json(updated);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Kon AI-instellingen niet opslaan.',
+      });
+    }
+  });
+
+  const COLLECTION_TABLE_MAP: Record<string, string> = {
+    persons: 'persons',
+    properties: 'properties',
+    incomeSources: 'income_sources',
+    incomeEntries: 'income_entries',
+    savingsProducts: 'savings_products',
+    savingsReturns: 'savings_returns',
+    expenseDefinitions: 'expense_definitions',
+    expenseEntries: 'expense_entries',
+    vehicles: 'vehicles',
+    fuelLogs: 'fuel_logs',
+  };
+
+  function executeSingleAiAction(
+    accountId: string,
+    action: AiAction,
+  ): { ok: boolean; label: string; workspaceChanged: boolean; navigateTo?: string } {
+    const label = action.label || action.type;
+    if (action.type === 'navigate' && typeof action.section === 'string') {
+      return { ok: true, label, workspaceChanged: false, navigateTo: action.section };
+    }
+
+    const now = new Date().toISOString();
+
+    if (action.type === 'update_profile') {
+      const currency = cleanStr(action.data?.currency, 6).toUpperCase();
+      if (!currency) throw new Error('Ongeldige munteenheid.');
+      withAccountDb(accountId, (db) => {
+        db.prepare(
+          `INSERT INTO profile (id, initialized_defaults, initialized_persons, currency, updated_at)
+           VALUES ('main', 1, 1, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET currency = excluded.currency, updated_at = excluded.updated_at`,
+        ).run(currency, now);
+      });
+      return { ok: true, label: `Munteenheid gewijzigd naar ${currency}`, workspaceChanged: true };
+    }
+
+    if (action.type === 'reset_workspace') {
+      withAccountDb(accountId, (db) => {
+        db.exec('BEGIN');
+        try {
+          db.exec(`
+            DELETE FROM persons;
+            DELETE FROM properties;
+            DELETE FROM income_sources;
+            DELETE FROM income_entries;
+            DELETE FROM savings_products;
+            DELETE FROM savings_returns;
+            DELETE FROM expense_definitions;
+            DELETE FROM expense_entries;
+            DELETE FROM vehicles;
+            DELETE FROM fuel_logs;
+          `);
+          db.exec('COMMIT');
+        } catch (err) {
+          db.exec('ROLLBACK');
+          throw err;
+        }
+      });
+      return { ok: true, label: 'Alle financiële gegevens gewist', workspaceChanged: true };
+    }
+
+    if (action.type === 'delete_item') {
+      const table = action.collection ? COLLECTION_TABLE_MAP[action.collection] : undefined;
+      const id = cleanId(action.id);
+      if (!table || !id) throw new Error('Ongeldige collectie of ID voor verwijderen.');
+      withAccountDb(accountId, (db) => {
+        db.prepare(`DELETE FROM ${table} WHERE id = ?`).run(id);
+      });
+      return { ok: true, label, workspaceChanged: true };
+    }
+
+    if (action.type === 'add_item' || action.type === 'update_item') {
+      const col = action.collection || '';
+      const d = (action.data ?? {}) as Record<string, unknown>;
+      const isUpdate = action.type === 'update_item';
+      const id = isUpdate ? cleanId(action.id) : makeId(col.slice(0, 4) || 'item');
+      if (isUpdate && !id) throw new Error('Ongeldig item-ID voor bijwerken.');
+
+      withAccountDb(accountId, (db) => {
+        if (col === 'persons') {
+          const name = cleanStr(d.name, 80);
+          if (!name) throw new Error('Naam is verplicht.');
+          if (isUpdate) {
+            db.prepare('UPDATE persons SET name = ?, role = ?, notes = ?, updated_at = ? WHERE id = ?').run(
+              name,
+              cleanStr(d.role, 80),
+              cleanStr(d.notes, 300),
+              now,
+              id,
+            );
+          } else {
+            db.prepare(
+              'INSERT INTO persons (id, name, role, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
+            ).run(id, name, cleanStr(d.role, 80), cleanStr(d.notes, 300), now, now);
+          }
+        } else if (col === 'properties') {
+          const name = cleanStr(d.name, 120);
+          if (!name) throw new Error('Naam van pand is verplicht.');
+          const pType = cleanEnum(d.propertyType, VALID_PROPERTY_TYPES, 'hoofdwoning');
+          if (isUpdate) {
+            db.prepare(
+              'UPDATE properties SET name = ?, property_type = ?, address = ?, estimated_value = ?, financial_regime = ?, monthly_mortgage = ?, notes = ?, updated_at = ? WHERE id = ?',
+            ).run(
+              name,
+              pType,
+              cleanStr(d.address, 200),
+              cleanNum(d.estimatedValue, 0, 0, 100000000),
+              cleanStr(d.financialRegime, 160),
+              cleanNum(d.monthlyMortgage, 0, 0, 1000000),
+              cleanStr(d.notes, 400),
+              now,
+              id,
+            );
+          } else {
+            db.prepare(
+              'INSERT INTO properties (id, name, property_type, address, estimated_value, financial_regime, monthly_mortgage, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            ).run(
+              id,
+              name,
+              pType,
+              cleanStr(d.address, 200),
+              cleanNum(d.estimatedValue, 0, 0, 100000000),
+              cleanStr(d.financialRegime, 160),
+              cleanNum(d.monthlyMortgage, 0, 0, 1000000),
+              cleanStr(d.notes, 400),
+              now,
+              now,
+            );
+          }
+        } else if (col === 'incomeSources') {
+          const name = cleanStr(d.name, 120);
+          if (!name) throw new Error('Naam van inkomstenbron is verplicht.');
+          const cat = cleanEnum(d.category, VALID_INCOME_CATEGORIES, 'diverse');
+          const freq = cleanEnum(d.frequency, VALID_FREQUENCIES, 'maandelijks');
+          const active = d.active === false ? 0 : 1;
+          if (isUpdate) {
+            db.prepare(
+              'UPDATE income_sources SET name = ?, category = ?, default_amount = ?, frequency = ?, active = ?, notes = ?, updated_at = ? WHERE id = ?',
+            ).run(
+              name,
+              cat,
+              cleanNum(d.defaultAmount, 0, 0, 10000000),
+              freq,
+              active,
+              cleanStr(d.notes, 300),
+              now,
+              id,
+            );
+          } else {
+            db.prepare(
+              'INSERT INTO income_sources (id, property_id, person_id, name, category, default_amount, frequency, active, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            ).run(
+              id,
+              cleanId(d.propertyId),
+              cleanId(d.personId),
+              name,
+              cat,
+              cleanNum(d.defaultAmount, 0, 0, 10000000),
+              freq,
+              active,
+              cleanStr(d.notes, 300),
+              now,
+              now,
+            );
+          }
+        } else if (col === 'incomeEntries') {
+          const sourceName = cleanStr(d.sourceName || d.name, 120) || 'Inkomst';
+          const amount = cleanNum(d.amount, 0, 0, 10000000);
+          const cat = cleanEnum(d.category, VALID_INCOME_CATEGORIES, 'diverse');
+          if (isUpdate) {
+            db.prepare(
+              'UPDATE income_entries SET source_name = ?, category = ?, amount = ?, date = ?, notes = ?, updated_at = ? WHERE id = ?',
+            ).run(sourceName, cat, amount, cleanDate(d.date), cleanStr(d.notes, 300), now, id);
+          } else {
+            db.prepare(
+              'INSERT INTO income_entries (id, property_id, person_id, category, source_id, source_name, amount, date, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            ).run(
+              id,
+              cleanId(d.propertyId),
+              cleanId(d.personId),
+              cat,
+              cleanId(d.sourceId),
+              sourceName,
+              amount,
+              cleanDate(d.date),
+              cleanStr(d.notes, 300),
+              now,
+              now,
+            );
+          }
+        } else if (col === 'savingsProducts') {
+          const name = cleanStr(d.name, 120);
+          if (!name) throw new Error('Naam van spaarproduct is verplicht.');
+          const pType = cleanEnum(d.productType, VALID_SAVINGS_TYPES, 'spaarboekje');
+          const curBal = cleanNum(d.currentBalance, 0, -10000000, 100000000);
+          const initBal = cleanNum(d.initialBalance ?? curBal, curBal, -10000000, 100000000);
+          const retRate = cleanNum(d.expectedReturnRate, 1.5, -50, 100);
+          const active = d.active === false ? 0 : 1;
+          if (isUpdate) {
+            db.prepare(
+              'UPDATE savings_products SET name = ?, institution = ?, product_type = ?, initial_balance = ?, current_balance = ?, expected_return_rate = ?, active = ?, notes = ?, updated_at = ? WHERE id = ?',
+            ).run(
+              name,
+              cleanStr(d.institution, 100),
+              pType,
+              initBal,
+              curBal,
+              retRate,
+              active,
+              cleanStr(d.notes, 300),
+              now,
+              id,
+            );
+          } else {
+            db.prepare(
+              'INSERT INTO savings_products (id, name, institution, product_type, initial_balance, current_balance, expected_return_rate, is_market_tracked, ticker_symbol, shares_count, last_quote_price, last_quote_currency, last_quote_date, active, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, 0, 0, ?, ?, ?, ?, ?, ?)',
+            ).run(
+              id,
+              name,
+              cleanStr(d.institution, 100),
+              pType,
+              initBal,
+              curBal,
+              retRate,
+              '',
+              'EUR',
+              '',
+              active,
+              cleanStr(d.notes, 300),
+              now,
+              now,
+            );
+          }
+        } else if (col === 'expenseDefinitions') {
+          const name = cleanStr(d.name, 120);
+          if (!name) throw new Error('Naam van uitgave is verplicht.');
+          const cat = cleanEnum(d.category, VALID_EXPENSE_CATEGORIES, 'overig');
+          const freq = cleanEnum(d.frequency, VALID_EXPENSE_FREQUENCIES, 'maandelijks');
+          const active = d.active === false ? 0 : 1;
+          if (isUpdate) {
+            db.prepare(
+              'UPDATE expense_definitions SET name = ?, category = ?, amount = ?, frequency = ?, active = ?, notes = ?, updated_at = ? WHERE id = ?',
+            ).run(
+              name,
+              cat,
+              cleanNum(d.amount, 0, 0, 10000000),
+              freq,
+              active,
+              cleanStr(d.notes, 300),
+              now,
+              id,
+            );
+          } else {
+            db.prepare(
+              'INSERT INTO expense_definitions (id, name, category, amount, frequency, property_id, vehicle_id, active, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            ).run(
+              id,
+              name,
+              cat,
+              cleanNum(d.amount, 0, 0, 10000000),
+              freq,
+              cleanId(d.propertyId),
+              cleanId(d.vehicleId),
+              active,
+              cleanStr(d.notes, 300),
+              now,
+              now,
+            );
+          }
+        } else if (col === 'expenseEntries') {
+          const name = cleanStr(d.name, 120) || 'Uitgave';
+          const cat = cleanEnum(d.category, VALID_EXPENSE_CATEGORIES, 'overig');
+          const amount = cleanNum(d.amount, 0, 0, 10000000);
+          if (isUpdate) {
+            db.prepare(
+              'UPDATE expense_entries SET name = ?, category = ?, amount = ?, date = ?, notes = ?, updated_at = ? WHERE id = ?',
+            ).run(name, cat, amount, cleanDate(d.date), cleanStr(d.notes, 300), now, id);
+          } else {
+            db.prepare(
+              'INSERT INTO expense_entries (id, definition_id, name, category, amount, date, property_id, vehicle_id, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            ).run(
+              id,
+              cleanId(d.definitionId),
+              name,
+              cat,
+              amount,
+              cleanDate(d.date),
+              cleanId(d.propertyId),
+              cleanId(d.vehicleId),
+              cleanStr(d.notes, 300),
+              now,
+              now,
+            );
+          }
+        } else if (col === 'vehicles') {
+          const name = cleanStr(d.name, 120);
+          if (!name) throw new Error('Naam van voertuig is verplicht.');
+          const fuelType = cleanEnum(d.fuelType, VALID_FUEL_TYPES, 'benzine');
+          const odo = Math.round(cleanNum(d.currentOdometer ?? d.initialOdometer, 0, 0, 5000000));
+          if (isUpdate) {
+            db.prepare(
+              'UPDATE vehicles SET name = ?, license_plate = ?, fuel_type = ?, initial_odometer = ?, notes = ?, updated_at = ? WHERE id = ?',
+            ).run(name, cleanStr(d.licensePlate, 30), fuelType, odo, cleanStr(d.notes, 300), now, id);
+          } else {
+            db.prepare(
+              'INSERT INTO vehicles (id, name, license_plate, fuel_type, initial_odometer, purchase_year, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            ).run(
+              id,
+              name,
+              cleanStr(d.licensePlate, 30),
+              fuelType,
+              odo,
+              new Date().getFullYear(),
+              cleanStr(d.notes, 300),
+              now,
+              now,
+            );
+          }
+        } else if (col === 'fuelLogs') {
+          const vehicleId = cleanId(d.vehicleId);
+          if (!vehicleId) throw new Error('Voertuig-ID is verplicht voor tankbeurt.');
+          const cost = cleanNum(d.totalCost ?? d.amount, 0, 0, 100000);
+          const odo = Math.round(cleanNum(d.odometer, 0, 0, 5000000));
+          const liters = cleanNum(d.liters, 0, 0, 10000);
+          if (isUpdate) {
+            db.prepare(
+              'UPDATE fuel_logs SET vehicle_id = ?, date = ?, odometer = ?, amount = ?, liters = ?, notes = ?, updated_at = ? WHERE id = ?',
+            ).run(vehicleId, cleanDate(d.date), odo, cost, liters, cleanStr(d.notes, 300), now, id);
+          } else {
+            db.prepare(
+              'INSERT INTO fuel_logs (id, vehicle_id, date, odometer, amount, liters, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            ).run(id, vehicleId, cleanDate(d.date), odo, cost, liters, cleanStr(d.notes, 300), now, now);
+          }
+        } else if (col === 'savingsReturns') {
+          const productId = cleanId(d.productId);
+          if (!productId) throw new Error('Product-ID is verplicht voor spaarboeking.');
+          const rType = cleanEnum(d.returnType, VALID_SAVINGS_RETURN_TYPES, 'storting');
+          const amount = cleanNum(d.amount, 0, -10000000, 10000000);
+          if (isUpdate) {
+            db.prepare(
+              'UPDATE savings_returns SET product_id = ?, return_type = ?, amount = ?, date = ?, notes = ?, updated_at = ? WHERE id = ?',
+            ).run(productId, rType, amount, cleanDate(d.date), cleanStr(d.notes, 300), now, id);
+          } else {
+            db.prepare(
+              'INSERT INTO savings_returns (id, product_id, return_type, amount, date, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+            ).run(id, productId, rType, amount, cleanDate(d.date), cleanStr(d.notes, 300), now, now);
+          }
+        } else {
+          throw new Error(`Onbekende collectie: ${col}`);
+        }
+      });
+
+      return { ok: true, label, workspaceChanged: true };
+    }
+
+    throw new Error(`Niet-ondersteunde AI-actie: ${action.type}`);
+  }
+
+  app.post('/api/ai/chat', requireAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      const { messages, activeSection } = req.body ?? {};
+      if (!Array.isArray(messages)) {
+        res.status(400).json({ error: 'Ongeldig berichtenformaat.' });
+        return;
+      }
+      const accountId = req.account!.id;
+      const workspace = readFullWorkspace(accountId);
+      const result = await runAiChat(
+        accountId,
+        workspace,
+        messages,
+        typeof activeSection === 'string' ? activeSection : undefined,
+      );
+
+      const executedActions: string[] = [];
+      const pendingActions: AiAction[] = [];
+      const actionErrors: string[] = [];
+      let workspaceChanged = false;
+      let navigateTo: string | undefined;
+
+      for (const action of result.actions) {
+        if (action.type === 'delete_item' || action.type === 'reset_workspace') {
+          pendingActions.push(action);
+          continue;
+        }
+        try {
+          const exec = executeSingleAiAction(accountId, action);
+          executedActions.push(exec.label);
+          if (exec.workspaceChanged) workspaceChanged = true;
+          if (exec.navigateTo) navigateTo = exec.navigateTo;
+        } catch (err) {
+          actionErrors.push(err instanceof Error ? err.message : 'Actie mislukt.');
+        }
+      }
+
+      res.json({
+        reply: result.reply,
+        provider: result.provider,
+        model: result.model,
+        executedActions,
+        pendingActions,
+        actionErrors,
+        workspaceChanged,
+        navigateTo,
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'AI-analyse mislukt.',
+      });
+    }
+  });
+
+  app.post('/api/ai/execute', requireAuth, (req: AuthenticatedRequest, res) => {
+    try {
+      const action = req.body?.action as AiAction | undefined;
+      if (!action || typeof action.type !== 'string') {
+        res.status(400).json({ error: 'Ongeldige actie.' });
+        return;
+      }
+      const exec = executeSingleAiAction(req.account!.id, action);
+      res.json(exec);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Kon actie niet uitvoeren.',
+      });
+    }
+  });
+
+  app.post('/api/ai/insight', requireAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      const activeSection =
+        typeof req.body?.activeSection === 'string' ? req.body.activeSection : 'dashboard';
+      const workspace = readFullWorkspace(req.account!.id);
+      const insight = await generateSectionInsight(req.account!.id, workspace, activeSection);
+      res.json(insight);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Kon AI-inzicht niet genereren.',
+      });
     }
   });
 

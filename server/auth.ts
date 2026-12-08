@@ -93,6 +93,11 @@ export function checkLoginRateLimit(key: string): boolean {
 
 export function recordFailedLogin(key: string): void {
   const now = Date.now();
+  if (failedAttempts.size >= 1000 && !failedAttempts.has(key)) {
+    for (const [k, v] of failedAttempts) {
+      if (now > v.resetAt) failedAttempts.delete(k);
+    }
+  }
   const entry = failedAttempts.get(key);
   if (!entry || now > entry.resetAt) {
     failedAttempts.set(key, { count: 1, resetAt: now + WINDOW_MS });

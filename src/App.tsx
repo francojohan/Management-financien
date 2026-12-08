@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  Activity,
   Building2,
   Car,
   FileJson,
@@ -13,6 +14,9 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
+import { AiAssistantDrawer } from './components/AiAssistantDrawer';
+import { AiContextInsightCard } from './components/AiContextInsightCard';
+import { AnalysisView } from './components/AnalysisView';
 import { DashboardView } from './components/DashboardView';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ExpensesView } from './components/ExpensesView';
@@ -34,6 +38,7 @@ const NAV_ITEMS: { id: AppSection; label: string; icon: React.ComponentType<{ cl
   { id: 'sparen', label: 'Spaarproducten', icon: Landmark },
   { id: 'uitgaven', label: 'Vaste uitgaven', icon: Receipt },
   { id: 'autos', label: "Auto's", icon: Car },
+  { id: 'analyse', label: 'Analyse', icon: Activity },
   { id: 'import', label: 'Import & Back-up', icon: FileSpreadsheet },
 ];
 
@@ -60,6 +65,8 @@ function WorkspaceShell() {
   } = useFinance();
   const [section, setSection] = useState<AppSection>('dashboard');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [aiDrawerOpen, setAiDrawerOpen] = useState(false);
+  const [aiFollowUpPrompt, setAiFollowUpPrompt] = useState<string | null>(null);
 
   // Password change modal (standalone local accounts)
   const [pwdModalOpen, setPwdModalOpen] = useState(false);
@@ -352,17 +359,34 @@ function WorkspaceShell() {
             </div>
           ) : (
             <>
+              <AiContextInsightCard
+                activeSection={section}
+                onAskFollowUp={(prompt) => {
+                  setAiFollowUpPrompt(prompt);
+                  setAiDrawerOpen(true);
+                }}
+              />
               {section === 'dashboard' && <DashboardView onNavigate={setSection} />}
               {section === 'inkomsten' && <IncomesView />}
               {section === 'vastgoed' && <PropertiesView />}
               {section === 'sparen' && <SavingsView />}
               {section === 'uitgaven' && <ExpensesView />}
               {section === 'autos' && <VehiclesView />}
+              {section === 'analyse' && <AnalysisView />}
               {section === 'import' && <ImportView />}
             </>
           )}
         </main>
       </div>
+
+      <AiAssistantDrawer
+        activeSection={section}
+        onNavigate={setSection}
+        externalOpen={aiDrawerOpen}
+        onExternalOpenChange={setAiDrawerOpen}
+        externalPrompt={aiFollowUpPrompt}
+        onExternalPromptHandled={() => setAiFollowUpPrompt(null)}
+      />
 
       {/* Change Password Modal (Standalone accounts) */}
       <Modal

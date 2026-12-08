@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import type { ActualBudgetParseResult } from '../types/actualBudget';
 import {
   User,
   onAuthStateChanged,
@@ -10,6 +11,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocs,
   limit,
   onSnapshot,
   query,
@@ -1299,6 +1301,32 @@ export default function FirebaseFinanceProvider({
     throw new Error('Wachtwoord wijzigen is alleen beschikbaar voor lokale accounts.');
   };
 
+  const resetWorkspace = async () => {
+    const currentUid = requireUid();
+    const collections = [
+      'persons',
+      'properties',
+      'incomeSources',
+      'incomeEntries',
+      'savingsProducts',
+      'savingsReturns',
+      'expenseDefinitions',
+      'expenseEntries',
+      'vehicles',
+      'fuelLogs',
+    ];
+    for (const colName of collections) {
+      const snap = await getDocs(collection(db, 'users', currentUid, colName));
+      const docs = snap.docs;
+      for (let i = 0; i < docs.length; i += 350) {
+        const batch = writeBatch(db);
+        docs.slice(i, i + 350).forEach((d) => batch.delete(d.ref));
+        await batch.commit();
+      }
+    }
+    showToast('Alle financiële gegevens in dit account zijn gewist.');
+  };
+
   const restoreBackupFromJSON = async (
     backup: unknown,
     _mode: 'replace' | 'merge' = 'merge',
@@ -1587,6 +1615,7 @@ export default function FirebaseFinanceProvider({
       signOut,
       initializeWorkspace,
       restoreBackupFromJSON,
+      resetWorkspace,
       addPerson,
       updatePerson,
       deletePerson,
@@ -1622,6 +1651,21 @@ export default function FirebaseFinanceProvider({
       importSavingsReturns,
       importExpenseEntries,
       importFuelLogs,
+      parseActualBudgetZip: async (file: File) => {
+        const buffer = await file.arrayBuffer();
+        const res = await fetch('/api/import/actual-budget', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/octet-stream' },
+          body: buffer,
+        });
+        const data = (await res.json().catch(() => ({}))) as ActualBudgetParseResult & {
+          error?: string;
+        };
+        if (!res.ok) {
+          throw new Error(data.error || 'Kon Actual Budget ZIP niet verwerken.');
+        }
+        return data;
+      },
     }),
     [
       setAuthMode,

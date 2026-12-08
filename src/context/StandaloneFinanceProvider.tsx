@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import type { ActualBudgetParseResult } from '../types/actualBudget';
 import type {
   ExpenseDefinition,
   ExpenseEntry,
@@ -112,26 +113,6 @@ export function StandaloneFinanceProvider({
     setFuelLogs(ws.fuelLogs);
   }, []);
 
-  const refreshAuthStatus = useCallback(async () => {
-    try {
-      const res = await fetch('/api/auth/status');
-      if (res.ok) {
-        const data = (await res.json()) as { hasAccounts: boolean };
-        setStandaloneHasAccounts(Boolean(data.hasAccounts));
-      } else {
-        setStandaloneHasAccounts(false);
-      }
-    } catch {
-      setStandaloneHasAccounts(false);
-    } finally {
-      setAuthReady(true);
-    }
-  }, []);
-
-  useEffect(() => {
-    void refreshAuthStatus();
-  }, [refreshAuthStatus]);
-
   const apiRequest = useCallback(
     async <T,>(url: string, options: RequestInit = {}, tokenOverride?: string): Promise<T> => {
       const token = tokenOverride ?? sessionToken;
@@ -142,9 +123,9 @@ export function StandaloneFinanceProvider({
       if (token) {
         headers.Authorization = `Bearer ${token}`;
       }
-      const res = await fetch(url, { ...options, headers });
+      const res = await fetch(url, { ...options, headers, credentials: 'same-origin' });
       const data = await res.json().catch(() => ({}));
-      if (res.status === 401 && token) {
+      if (res.status === 401) {
         setSessionToken(null);
         setUser(null);
         clearWorkspaceState();
@@ -158,7 +139,7 @@ export function StandaloneFinanceProvider({
   );
 
   const loadWorkspace = useCallback(
-    async (token: string) => {
+    async (token?: string) => {
       setDataLoading(true);
       try {
         const ws = await apiRequest<WorkspaceResponse>('/api/workspace', { method: 'GET' }, token);
@@ -169,6 +150,42 @@ export function StandaloneFinanceProvider({
     },
     [apiRequest, applyWorkspace],
   );
+
+  const refreshAuthStatus = useCallback(async () => {
+    try {
+      const res = await fetch('/api/auth/status', { credentials: 'same-origin' });
+      if (res.ok) {
+        const data = (await res.json()) as { hasAccounts: boolean };
+        const hasAccounts = Boolean(data.hasAccounts);
+        setStandaloneHasAccounts(hasAccounts);
+        if (hasAccounts) {
+          const meRes = await fetch('/api/auth/me', { credentials: 'same-origin' });
+          if (meRes.ok) {
+            const meData = (await meRes.json()) as {
+              account: { id: string; username: string; displayName: string };
+            };
+            setUser({
+              uid: meData.account.id,
+              email: `${meData.account.username}@lokaal`,
+              displayName: meData.account.displayName,
+              username: meData.account.username,
+            });
+            await loadWorkspace();
+          }
+        }
+      } else {
+        setStandaloneHasAccounts(false);
+      }
+    } catch {
+      setStandaloneHasAccounts(false);
+    } finally {
+      setAuthReady(true);
+    }
+  }, [loadWorkspace]);
+
+  useEffect(() => {
+    void refreshAuthStatus();
+  }, [refreshAuthStatus]);
 
   const loginWithPassword = useCallback(
     async (username: string, password: string) => {
@@ -275,6 +292,14 @@ export function StandaloneFinanceProvider({
     [apiRequest, applyWorkspace, showToast],
   );
 
+  const resetWorkspace = useCallback(async () => {
+    const ws = await apiRequest<WorkspaceResponse>('/api/workspace/reset', {
+      method: 'POST',
+    });
+    applyWorkspace(ws);
+    showToast('Alle financiële gegevens in dit account zijn gewist.');
+  }, [apiRequest, applyWorkspace, showToast]);
+
   const mutateAdd = useCallback(
     async (collection: string, body: unknown, toast: string) => {
       const ws = await apiRequest<WorkspaceResponse>(`/api/workspace/items/${collection}`, {
@@ -357,6 +382,8 @@ export function StandaloneFinanceProvider({
       signOut,
       initializeWorkspace,
       restoreBackupFromJSON,
+      resetWorkspace,
+      refreshWorkspace: () => loadWorkspace(),
       // Persons
       addPerson: (input: PersonInput) => mutateAdd('persons', input, 'Persoon toegevoegd'),
       updatePerson: (id: string, input: PersonInput) =>
@@ -429,6 +456,14 @@ export function StandaloneFinanceProvider({
         mutateBulk('expenseEntries', entries, `${entries.length} uitgaven geïmporteerd`),
       importFuelLogs: (entries: FuelLogInput[]) =>
         mutateBulk('fuelLogs', entries, `${entries.length} tankbeurten geïmporteerd`),
+      parseActualBudgetZip: async (file: File) => {
+        const buffer = await file.arrayBuffer();
+        return apiRequest<ActualBudgetParseResult>('/api/import/actual-budget', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/octet-stream' },
+          body: buffer,
+        });
+      },
     }),
     [
       isStandaloneOnly,
@@ -457,10 +492,13 @@ export function StandaloneFinanceProvider({
       signOut,
       initializeWorkspace,
       restoreBackupFromJSON,
+      resetWorkspace,
+      loadWorkspace,
       mutateAdd,
       mutateUpdate,
       mutateDelete,
       mutateBulk,
+      apiRequest,
     ],
   );
 

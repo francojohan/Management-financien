@@ -30,12 +30,10 @@ export function LoginScreen() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // On first launch with no local accounts yet, pre-suggest the initial "Johan" account
+  // On first launch with no local accounts yet, default to the registration tab
   useEffect(() => {
     if (authMode === 'standalone' && standaloneHasAccounts === false) {
       setStandaloneTab('register');
-      setUsername((prev) => prev || 'johan');
-      setDisplayName((prev) => prev || 'Johan');
     } else if (authMode === 'standalone' && standaloneHasAccounts === true) {
       setStandaloneTab('login');
     }
@@ -242,7 +240,7 @@ export function LoginScreen() {
                         {standaloneTab === 'login'
                           ? 'Elk account opent uitsluitend zijn eigen beveiligde database.'
                           : standaloneHasAccounts === false
-                            ? 'Stel uw eerste account (Johan) in met een zelfgekozen wachtwoord.'
+                            ? 'Stel uw eerste account in met een zelfgekozen wachtwoord.'
                             : 'Maak een afzonderlijk account aan met eigen wachtwoord en aparte database.'}
                       </p>
                     </div>
@@ -293,7 +291,7 @@ export function LoginScreen() {
                         autoComplete="username"
                         value={username}
                         onChange={(e) => setUsername(e.target.value)}
-                        placeholder="bijv. johan"
+                        placeholder="bijv. gebruikersnaam"
                         className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-900"
                       />
                     </div>
@@ -308,7 +306,7 @@ export function LoginScreen() {
                           required
                           value={displayName}
                           onChange={(e) => setDisplayName(e.target.value)}
-                          placeholder="bijv. Johan"
+                          placeholder="bijv. Voornaam Achternaam"
                           className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-900"
                         />
                       </div>

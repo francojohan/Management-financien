@@ -1010,7 +1010,7 @@ export function IncomesView() {
                 maxLength={FIELD_LIMITS.personName}
                 value={personForm.name}
                 onChange={(e) => setPersonForm({ ...personForm, name: e.target.value })}
-                placeholder="Bijv. Sylvia, Johan, Jasper"
+                placeholder="Bijv. Naam"
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900/15"
               />
             </div>

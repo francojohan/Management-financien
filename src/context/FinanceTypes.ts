@@ -1,4 +1,5 @@
 import { createContext, useContext } from 'react';
+import type { ActualBudgetParseResult } from '../types/actualBudget';
 import type {
   ExpenseCategory,
   ExpenseDefinition,
@@ -205,6 +206,9 @@ export interface FinanceContextValue {
   importSavingsReturns: (entries: SavingsReturnInput[], updateBalances: boolean) => Promise<void>;
   importExpenseEntries: (entries: ExpenseEntryInput[]) => Promise<void>;
   importFuelLogs: (entries: FuelLogInput[]) => Promise<void>;
+  parseActualBudgetZip: (file: File) => Promise<ActualBudgetParseResult>;
+  resetWorkspace: () => Promise<void>;
+  refreshWorkspace?: () => Promise<void>;
 }
 
 export const FinanceContext = createContext<FinanceContextValue | null>(null);

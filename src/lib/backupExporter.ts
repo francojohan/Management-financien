@@ -1,4 +1,5 @@
 import * as XLSX from 'xlsx';
+import { getTodayISO } from './formatters';
 import {
   EXPENSE_CATEGORY_LABELS,
   EXPENSE_FREQUENCY_LABELS,
@@ -32,14 +33,6 @@ export interface BackupSnapshotData {
   expenseEntries: ExpenseEntry[];
   vehicles: Vehicle[];
   fuelLogs: FuelLog[];
-}
-
-function getLocalDateStamp(): string {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  const d = String(now.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
 }
 
 export function countBackupRecords(data: BackupSnapshotData): number {
@@ -116,7 +109,7 @@ export function exportBackupToJSON(
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
-  link.download = `VermogenBeheer_Backup_${getLocalDateStamp()}.json`;
+  link.download = `VermogenBeheer_Backup_${getTodayISO()}.json`;
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
@@ -130,7 +123,7 @@ export function exportBackupToJSON(
  */
 export function exportBackupToExcel(data: BackupSnapshotData): number {
   const totalRecords = countBackupRecords(data);
-  const dateStamp = getLocalDateStamp();
+  const dateStamp = getTodayISO();
 
   const personNameById = new Map(data.persons.map((p) => [p.id, p.name]));
   const propertyNameById = new Map(data.properties.map((p) => [p.id, p.name]));

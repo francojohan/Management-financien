@@ -988,7 +988,7 @@ export function downloadImportTemplate(
       rows: [
         {
           Datum: '2025-01-28',
-          Persoon: 'Johan',
+          Persoon: 'Persoon 1',
           Categorie: 'loon',
           Omschrijving: 'Nettoloon januari',
           Bedrag: 2850,
@@ -997,7 +997,7 @@ export function downloadImportTemplate(
         },
         {
           Datum: '2025-01-28',
-          Persoon: 'Sylvia',
+          Persoon: 'Persoon 2',
           Categorie: 'pensioen',
           Omschrijving: 'Maandelijks pensioen',
           Bedrag: 1950,
