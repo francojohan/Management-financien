@@ -726,17 +726,44 @@ export function parseActualBudgetZip(zipBuffer: Buffer): ActualBudgetParseResult
       const detectedCandidates: ActualRecurringCandidate[] = Array.from(
         recurringTracker.entries(),
       )
-        .filter(([, r]) => r.months.size >= 2)
-        .map(([key, r]) => ({
-          id: `rec_${crypto.createHash('sha256').update(key).digest('hex').slice(0, 16)}`,
-          kind: r.kind,
-          name: r.name.slice(0, 120),
-          category: r.category,
-          amount: Math.round((r.totalAmount / r.count) * 100) / 100,
-          frequency: 'maandelijks' as const,
-          monthsSeen: r.months.size,
-          fromSchedule: false,
-        }))
+        .filter(([, r]) => {
+          if (r.months.size < 2) return false;
+          if (/^(splitwise|cadeau)$/i.test(r.name.trim()) && r.months.size < 4) return false;
+          return true;
+        })
+        .map(([key, r]) => {
+          const sortedMonths = Array.from(r.months).sort();
+          const [minY, minM] = sortedMonths[0].split('-').map(Number);
+          const [maxY, maxM] = sortedMonths[sortedMonths.length - 1].split('-').map(Number);
+          const spanMonths =
+            Number.isFinite(minY) && Number.isFinite(maxY)
+              ? Math.max(1, (maxY - minY) * 12 + (maxM - minM) + 1)
+              : r.months.size;
+          const avgGap = spanMonths / r.months.size;
+
+          let inferredFreq: 'maandelijks' | 'driemaandelijks' | 'jaarlijks' = 'maandelijks';
+          if (
+            (r.category === 'rijbelasting' || r.category === 'belasting_ki') &&
+            r.months.size <= 3
+          ) {
+            inferredFreq = 'jaarlijks';
+          } else if (avgGap >= 7) {
+            inferredFreq = 'jaarlijks';
+          } else if (avgGap >= 2.4) {
+            inferredFreq = 'driemaandelijks';
+          }
+
+          return {
+            id: `rec_${crypto.createHash('sha256').update(key).digest('hex').slice(0, 16)}`,
+            kind: r.kind,
+            name: r.name.slice(0, 120),
+            category: r.category,
+            amount: Math.round((r.totalAmount / r.count) * 100) / 100,
+            frequency: inferredFreq,
+            monthsSeen: r.months.size,
+            fromSchedule: false,
+          };
+        })
         .sort((a, b) => b.monthsSeen - a.monthsSeen || b.amount - a.amount)
         .slice(0, 30);
 

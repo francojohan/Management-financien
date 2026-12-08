@@ -374,7 +374,7 @@ function readFullWorkspace(accountId: string) {
   return withAccountDb(accountId, (db) => {
     const profRow = db
       .prepare(
-        'SELECT id, initialized_defaults, initialized_persons, currency, housing_mode FROM profile WHERE id = ?',
+        'SELECT id, initialized_defaults, initialized_persons, currency, housing_mode, partner_mode FROM profile WHERE id = ?',
       )
       .get('main') as
       | {
@@ -383,12 +383,14 @@ function readFullWorkspace(accountId: string) {
           initialized_persons: number;
           currency: string;
           housing_mode: string;
+          partner_mode: number;
         }
       | undefined;
 
     const rawMode = profRow?.housing_mode;
     const housingMode =
       rawMode === 'renting' || rawMode === 'owning' || rawMode === 'both' ? rawMode : 'both';
+    const partnerMode = Boolean(profRow?.partner_mode);
 
     const profile = profRow
       ? {
@@ -398,6 +400,7 @@ function readFullWorkspace(accountId: string) {
           initializedPersons: Boolean(profRow.initialized_persons),
           currency: 'EUR' as const,
           housingMode,
+          partnerMode,
         }
       : {
           id: accountId,
@@ -406,6 +409,7 @@ function readFullWorkspace(accountId: string) {
           initializedPersons: false,
           currency: 'EUR' as const,
           housingMode: 'both' as const,
+          partnerMode: false,
         };
 
     const persons = (
@@ -917,18 +921,26 @@ async function startServer() {
   app.put('/api/workspace/profile', requireAuth, (req: AuthenticatedRequest, res) => {
     try {
       const accountId = req.account!.id;
+      const existing = readFullWorkspace(accountId).profile;
       const rawMode = req.body?.housingMode;
       const housingMode =
-        rawMode === 'renting' || rawMode === 'owning' || rawMode === 'both' ? rawMode : 'both';
+        rawMode === 'renting' || rawMode === 'owning' || rawMode === 'both'
+          ? rawMode
+          : (existing.housingMode ?? 'both');
+      const partnerMode =
+        typeof req.body?.partnerMode === 'boolean'
+          ? req.body.partnerMode
+          : Boolean(existing.partnerMode);
       const now = new Date().toISOString();
       withAccountDb(accountId, (db) => {
         db.prepare(
-          `INSERT INTO profile (id, initialized_defaults, initialized_persons, currency, housing_mode, updated_at)
-           VALUES ('main', 1, 1, 'EUR', ?, ?)
+          `INSERT INTO profile (id, initialized_defaults, initialized_persons, currency, housing_mode, partner_mode, updated_at)
+           VALUES ('main', 1, 1, 'EUR', ?, ?, ?)
            ON CONFLICT(id) DO UPDATE SET
              housing_mode = excluded.housing_mode,
+             partner_mode = excluded.partner_mode,
              updated_at = excluded.updated_at`,
-        ).run(housingMode, now);
+        ).run(housingMode, partnerMode ? 1 : 0, now);
       });
       res.json(readFullWorkspace(accountId));
     } catch {

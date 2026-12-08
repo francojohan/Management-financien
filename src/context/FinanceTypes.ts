@@ -212,6 +212,7 @@ export interface FinanceContextValue {
   resetWorkspace: () => Promise<void>;
   refreshWorkspace?: () => Promise<void>;
   setHousingMode?: (mode: 'renting' | 'owning' | 'both') => Promise<void>;
+  setPartnerMode?: (enabled: boolean) => Promise<void>;
 }
 
 export const FinanceContext = createContext<FinanceContextValue | null>(null);

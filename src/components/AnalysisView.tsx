@@ -68,6 +68,7 @@ type AnalysisTab = 'montecarlo' | 'allocation' | 'fire' | 'inflation' | 'cashflo
 export function AnalysisView() {
   const {
     authMode,
+    profile,
     persons,
     savingsProducts,
     savingsReturns,
@@ -80,6 +81,7 @@ export function AnalysisView() {
     showToast,
   } = useFinance();
 
+  const hasPartner = Boolean(profile?.partnerMode);
   const [activeTab, setActiveTab] = useState<AnalysisTab>('montecarlo');
   const [jointMyAmount, setJointMyAmount] = useState<number>(0);
   const [jointPartnerAmount, setJointPartnerAmount] = useState<number>(0);
@@ -174,8 +176,8 @@ export function AnalysisView() {
     const avgBookedIncome = bookedIncomeMonths > 0 ? recentBookedIncome / bookedIncomeMonths : 0;
     const monthlyIncome = recurringIncome > 0 ? recurringIncome : avgBookedIncome;
 
-    const recurringFixedExpense = expenseDefinitions
-      .filter((e) => e.active)
+    const recurringNonCarFixed = expenseDefinitions
+      .filter((e) => e.active && !e.vehicleId)
       .reduce(
         (sum, e) =>
           sum +
@@ -183,16 +185,28 @@ export function AnalysisView() {
         0,
       );
 
-    const recentBookedExpense = expenseEntries
-      .filter((e) => e.date >= cutoffIso)
+    // Non-shared fixed expenses (for Geldstroom & Verdeling when jointMyAmount already covers rent/shared)
+    const recurringPersonalOnly = expenseDefinitions
+      .filter(
+        (e) =>
+          e.active &&
+          !e.vehicleId &&
+          e.category !== 'huur' &&
+          !/shared|huur|gemeenschappelijk/i.test(e.name),
+      )
+      .reduce(
+        (sum, e) =>
+          sum +
+          toMonthlyAmount(e.defaultAmount || 0, e.frequency) * ((e.mySharePct ?? 100) / 100),
+        0,
+      );
+
+    const hasAnyExpenseDefs = expenseDefinitions.some((e) => e.active);
+    const recentBookedNonCarExpense = expenseEntries
+      .filter((e) => e.date >= cutoffIso && !e.vehicleId)
       .reduce((sum, e) => sum + (e.amount || 0), 0);
-    const bookedExpenseMonths = new Set(
-      expenseEntries.filter((e) => e.date >= cutoffIso).map((e) => e.date.slice(0, 7)),
-    ).size;
-    const avgBookedExpense =
-      bookedExpenseMonths > 0 ? recentBookedExpense / bookedExpenseMonths : 0;
-    const monthlyFixedExpense =
-      recurringFixedExpense > 0 ? recurringFixedExpense : avgBookedExpense;
+    const avgBookedNonCarExpense = recentBookedNonCarExpense / 12;
+    const monthlyFixedWithoutCar = hasAnyExpenseDefs ? recurringNonCarFixed : avgBookedNonCarExpense;
 
     // Car-specific costs: fuel + car-linked expenses (from LubeLogger / Vaste uitgaven)
     const recentFuel = fuelLogs
@@ -243,10 +257,7 @@ export function AnalysisView() {
         )
       : 0;
 
-    // Avoid double-counting car defs if already included in recurringFixedExpense
-    const extraCarCostNotInFixed =
-      recurringFixedExpense > 0 ? monthlyFuel : monthlyFuel + recentCarBooked;
-    const totalMonthlyOutflow = monthlyFixedExpense + totalMortgage + extraCarCostNotInFixed;
+    const totalMonthlyOutflow = monthlyFixedWithoutCar + totalMortgage + totalMonthlyCarCost;
     const netMonthlyCashflow = Math.round(monthlyIncome - totalMonthlyOutflow);
     const savingsRatePct =
       monthlyIncome > 0 ? Math.round((netMonthlyCashflow / monthlyIncome) * 1000) / 10 : 0;
@@ -283,7 +294,10 @@ export function AnalysisView() {
       detectedPartnerIncome,
       freeLiquid: Math.round(freeLiquid),
       lockedPensionTotal: Math.round(lockedPensionTotal),
-      monthlyFixedPersonal: Math.round(monthlyFixedExpense),
+      monthlyFixedWithoutCar: Math.round(monthlyFixedWithoutCar),
+      monthlyPersonalOnly: Math.round(
+        hasAnyExpenseDefs ? recurringPersonalOnly : avgBookedNonCarExpense,
+      ),
     };
   }, [
     persons,
@@ -335,8 +349,11 @@ export function AnalysisView() {
   const [monthlyCashflowDelta, setMonthlyCashflowDelta] = useState<number>(1000);
   const [propertyGrowthPct, setPropertyGrowthPct] = useState<number>(2.2);
 
-  // Partner cost-splitting
-  const [partnerEnabled, setPartnerEnabled] = useState<boolean>(true);
+  // Partner cost-splitting (follows account partnerMode setting)
+  const [partnerEnabled, setPartnerEnabled] = useState<boolean>(hasPartner);
+  useEffect(() => {
+    setPartnerEnabled(hasPartner);
+  }, [hasPartner]);
   const [partnerMode, setPartnerMode] = useState<PartnerSplitMode>('proportional');
   const [myMonthlyIncome, setMyMonthlyIncome] = useState<number>(
     workspaceRefined.monthlyIncome || 2800,
@@ -642,12 +659,19 @@ export function AnalysisView() {
                 </div>
               </div>
               <div className="bg-white/80 rounded-lg p-3 border border-indigo-100">
-                <div className="font-semibold">Gezamenlijke leencapaciteit</div>
+                <div className="font-semibold">
+                  {hasPartner ? 'Gezamenlijke leencapaciteit' : 'Realistische leencapaciteit'}
+                </div>
                 <div className="mt-1 text-slate-600">
-                  Solo: {formatEUR(workspaceRefined.realisticMaxHousePrice, 0)} • Met partner:{' '}
-                  <strong className="text-slate-900">
-                    {formatEUR(jointMaxPriceByIncome, 0)}
-                  </strong>
+                  Solo: <strong className="text-slate-900">{formatEUR(workspaceRefined.realisticMaxHousePrice, 0)}</strong>
+                  {hasPartner && (
+                    <>
+                      {' '}• Met partner:{' '}
+                      <strong className="text-slate-900">
+                        {formatEUR(jointMaxPriceByIncome, 0)}
+                      </strong>
+                    </>
+                  )}
                 </div>
               </div>
             </div>
@@ -1054,8 +1078,8 @@ export function AnalysisView() {
                       </div>
                     </div>
 
-                    {/* Partner Cost Splitting */}
-                    {eventType === 'buy_house' && (
+                    {/* Partner Cost Splitting (only shown when account has partnerMode enabled) */}
+                    {eventType === 'buy_house' && hasPartner && (
                       <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-2.5">
                         <label className="flex items-center gap-2 cursor-pointer">
                           <input
@@ -1333,11 +1357,15 @@ export function AnalysisView() {
       )}
 
       {activeTab === 'allocation' && (() => {
-        const personalOutflow =
-          workspaceRefined.monthlyFixedPersonal + workspaceRefined.monthlyCarCost;
+        const effectiveJointMy = hasPartner ? jointMyAmount : 0;
+        const fixedPersonalBase =
+          hasPartner && effectiveJointMy > 0
+            ? workspaceRefined.monthlyPersonalOnly
+            : workspaceRefined.monthlyFixedWithoutCar;
+        const personalOutflow = fixedPersonalBase + workspaceRefined.monthlyCarCost;
         const freeToAllocate = Math.max(
           0,
-          workspaceRefined.monthlyIncome - jointMyAmount - personalOutflow,
+          workspaceRefined.monthlyIncome - effectiveJointMy - personalOutflow,
         );
         const allocatableProducts = savingsProducts.filter(
           (p) => p.productType !== 'pensioensparen',
@@ -1382,62 +1410,80 @@ export function AnalysisView() {
         return (
           <div className="space-y-6">
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-              {/* Joint Household Account */}
+              {/* Joint Household Account (when partnerMode is enabled) or Solo Cashflow */}
               <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-4">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <Users className="w-4 h-4 text-indigo-600" />
-                    <h2 className="text-sm font-semibold text-slate-900">
-                      Gemeenschappelijke rekening (Partner)
-                    </h2>
-                  </div>
-                  <span className="text-xs font-semibold px-2.5 py-1 rounded-full bg-indigo-50 text-indigo-800 border border-indigo-200">
-                    Totaal: {formatEUR(jointMyAmount + jointPartnerAmount, 0)}/mnd
-                  </span>
-                </div>
-                <p className="text-xs text-slate-500">
-                  Stort elke maand een vast bedrag naar de gezamenlijke rekening voor huur,
-                  boodschappen en gedeelde kosten.
-                </p>
+                {hasPartner ? (
+                  <>
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-2">
+                        <Users className="w-4 h-4 text-indigo-600" />
+                        <h2 className="text-sm font-semibold text-slate-900">
+                          Gemeenschappelijke rekening (Partner)
+                        </h2>
+                      </div>
+                      <span className="text-xs font-semibold px-2.5 py-1 rounded-full bg-indigo-50 text-indigo-800 border border-indigo-200">
+                        Totaal: {formatEUR(jointMyAmount + jointPartnerAmount, 0)}/mnd
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-500">
+                      Stort elke maand een vast bedrag naar de gezamenlijke rekening voor huur,
+                      boodschappen en gedeelde kosten.
+                    </p>
 
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">
-                      Jouw storting (€/mnd)
-                    </label>
-                    <NumericInput
-                      min={0}
-                      step={10}
-                      value={jointMyAmount}
-                      onValueChange={setJointMyAmount}
-                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">
-                      Storting partner (€/mnd)
-                    </label>
-                    <NumericInput
-                      min={0}
-                      step={10}
-                      value={jointPartnerAmount}
-                      onValueChange={setJointPartnerAmount}
-                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
-                    />
-                  </div>
-                </div>
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs font-medium text-slate-700 mb-1">
+                          Jouw storting (€/mnd)
+                        </label>
+                        <NumericInput
+                          min={0}
+                          step={10}
+                          value={jointMyAmount}
+                          onValueChange={setJointMyAmount}
+                          className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-slate-700 mb-1">
+                          Storting partner (€/mnd)
+                        </label>
+                        <NumericInput
+                          min={0}
+                          step={10}
+                          value={jointPartnerAmount}
+                          onValueChange={setJointPartnerAmount}
+                          className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                        />
+                      </div>
+                    </div>
 
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Wat dekt deze rekening?
-                  </label>
-                  <input
-                    type="text"
-                    value={jointNote}
-                    onChange={(e) => setJointNote(e.target.value)}
-                    className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
-                  />
-                </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">
+                        Wat dekt deze rekening?
+                      </label>
+                      <input
+                        type="text"
+                        value={jointNote}
+                        onChange={(e) => setJointNote(e.target.value)}
+                        className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
+                      />
+                    </div>
+                  </>
+                ) : (
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <Wallet className="w-4 h-4 text-indigo-600" />
+                      <h2 className="text-sm font-semibold text-slate-900">
+                        Maandelijkse geldstroom (Alleen)
+                      </h2>
+                    </div>
+                    <p className="text-xs text-slate-500 mt-1">
+                      Overzicht van uw netto maandinkomen min uw vaste uitgaven en autokosten.
+                      (Zet links bij &ldquo;Huishouden&rdquo; op <strong>Met partner</strong> om
+                      een gezamenlijke rekening toe te voegen.)
+                    </p>
+                  </div>
+                )}
 
                 <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs space-y-1">
                   <div className="flex justify-between">
@@ -1446,13 +1492,21 @@ export function AnalysisView() {
                       {formatEUR(workspaceRefined.monthlyIncome, 0)}
                     </strong>
                   </div>
+                  {hasPartner && (
+                    <div className="flex justify-between">
+                      <span className="text-slate-600">− Gemeenschappelijke rekening (jouw deel):</span>
+                      <span className="text-slate-900">− {formatEUR(effectiveJointMy, 0)}</span>
+                    </div>
+                  )}
                   <div className="flex justify-between">
-                    <span className="text-slate-600">− Gemeenschappelijke rekening (jouw deel):</span>
-                    <span className="text-slate-900">− {formatEUR(jointMyAmount, 0)}</span>
+                    <span className="text-slate-600">− Eigen vaste uitgaven (excl. huur/auto):</span>
+                    <span className="text-slate-900">− {formatEUR(fixedPersonalBase, 0)}</span>
                   </div>
                   <div className="flex justify-between">
-                    <span className="text-slate-600">− Eigen vaste uitgaven &amp; auto:</span>
-                    <span className="text-slate-900">− {formatEUR(personalOutflow, 0)}</span>
+                    <span className="text-slate-600">− Gemiddelde autokosten (brandstof + onderhoud/taks):</span>
+                    <span className="text-slate-900">
+                      − {formatEUR(workspaceRefined.monthlyCarCost, 0)}
+                    </span>
                   </div>
                   <div className="flex justify-between pt-1.5 border-t border-slate-200 font-semibold">
                     <span className="text-emerald-800">Vrij te verdelen (sparen/beleggen):</span>
@@ -1811,7 +1865,9 @@ export function AnalysisView() {
                   tick={{ fontSize: 11, fill: '#64748b' }}
                   tickFormatter={(v) => `€${Math.round(Number(v))}`}
                 />
-                <Tooltip formatter={(v: number, name: string) => [formatEUR(v, 0), name]} />
+                <Tooltip
+                  formatter={(v, name) => [formatEUR(Number(v) || 0, 0), String(name ?? '')]}
+                />
                 <Legend wrapperStyle={{ fontSize: '11px' }} />
                 <Bar dataKey="income" name="Inkomsten" fill="#10b981" radius={[4, 4, 0, 0]} />
                 <Bar dataKey="expenses" name="Vaste uitgaven" fill="#f59e0b" radius={[4, 4, 0, 0]} />

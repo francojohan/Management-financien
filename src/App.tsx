@@ -90,8 +90,10 @@ function WorkspaceShell() {
     changePassword,
     signOut,
     setHousingMode,
+    setPartnerMode,
   } = useFinance();
   const housingMode: HousingMode = profile?.housingMode ?? 'both';
+  const partnerMode = Boolean(profile?.partnerMode);
   const navGroups = getNavGroups(housingMode);
   const [section, setSection] = useState<AppSection>('dashboard');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -256,6 +258,34 @@ function WorkspaceShell() {
                     }`}
                   >
                     {m.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+          {setPartnerMode && (
+            <div>
+              <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 mb-1.5">
+                Huishouden
+              </div>
+              <div className="grid grid-cols-2 gap-1 p-0.5 bg-slate-100 rounded-lg">
+                {(
+                  [
+                    { enabled: false, label: 'Alleen' },
+                    { enabled: true, label: 'Met partner' },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.label}
+                    type="button"
+                    onClick={() => void setPartnerMode(opt.enabled)}
+                    className={`py-1 text-[11px] font-medium rounded-md transition-colors cursor-pointer ${
+                      partnerMode === opt.enabled
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {opt.label}
                   </button>
                 ))}
               </div>

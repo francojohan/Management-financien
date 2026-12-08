@@ -64,6 +64,7 @@ export interface UserProfile {
   initializedPersons?: boolean;
   currency: 'EUR';
   housingMode?: HousingMode;
+  partnerMode?: boolean;
 }
 
 export interface Person {

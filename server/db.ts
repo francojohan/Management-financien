@@ -89,6 +89,7 @@ function initAccountSchema(db: DatabaseSync): void {
       initialized_persons INTEGER NOT NULL DEFAULT 0,
       currency TEXT NOT NULL DEFAULT 'EUR',
       housing_mode TEXT NOT NULL DEFAULT 'both',
+      partner_mode INTEGER NOT NULL DEFAULT 0,
       updated_at TEXT NOT NULL
     );
 
@@ -265,6 +266,9 @@ function initAccountSchema(db: DatabaseSync): void {
   );
   if (!profCols.has('housing_mode')) {
     db.exec("ALTER TABLE profile ADD COLUMN housing_mode TEXT NOT NULL DEFAULT 'both'");
+  }
+  if (!profCols.has('partner_mode')) {
+    db.exec('ALTER TABLE profile ADD COLUMN partner_mode INTEGER NOT NULL DEFAULT 0');
   }
 }
 

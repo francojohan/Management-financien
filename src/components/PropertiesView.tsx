@@ -131,6 +131,7 @@ export function PropertiesView() {
   );
 
   const housingMode = profile?.housingMode ?? 'both';
+  const partnerMode = Boolean(profile?.partnerMode);
   const showRenting = housingMode === 'renting' || housingMode === 'both';
   const showOwning = housingMode === 'owning' || housingMode === 'both';
 
@@ -860,7 +861,8 @@ export function PropertiesView() {
             </div>
           </div>
 
-          <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-2">
+          {partnerMode && (
+            <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-2">
             <div className="flex items-center justify-between gap-2">
               <label className="text-xs font-medium text-slate-700">
                 Jouw aandeel in huur / woonlast (%)
@@ -913,6 +915,7 @@ export function PropertiesView() {
               </span>
             </div>
           </div>
+          )}
 
           <div>
             <label className="block text-xs font-medium text-slate-700 mb-1">

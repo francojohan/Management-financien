@@ -318,6 +318,20 @@ export function StandaloneFinanceProvider({
     [apiRequest, applyWorkspace, showToast],
   );
 
+  const setPartnerMode = useCallback(
+    async (enabled: boolean) => {
+      const ws = await apiRequest<WorkspaceResponse>('/api/workspace/profile', {
+        method: 'PUT',
+        body: JSON.stringify({ partnerMode: enabled }),
+      });
+      applyWorkspace(ws);
+      showToast(
+        enabled ? 'Huishouden: Met partner' : 'Huishouden: Alleen',
+      );
+    },
+    [apiRequest, applyWorkspace, showToast],
+  );
+
   const mutateAdd = useCallback(
     async (collection: string, body: unknown, toast: string) => {
       const ws = await apiRequest<WorkspaceResponse>(`/api/workspace/items/${collection}`, {
@@ -403,6 +417,7 @@ export function StandaloneFinanceProvider({
       resetWorkspace,
       refreshWorkspace: () => loadWorkspace(),
       setHousingMode,
+      setPartnerMode,
       // Persons
       addPerson: (input: PersonInput) => mutateAdd('persons', input, 'Persoon toegevoegd'),
       updatePerson: (id: string, input: PersonInput) =>
@@ -514,6 +529,7 @@ export function StandaloneFinanceProvider({
       resetWorkspace,
       loadWorkspace,
       setHousingMode,
+      setPartnerMode,
       mutateAdd,
       mutateUpdate,
       mutateDelete,
