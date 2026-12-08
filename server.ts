@@ -1500,7 +1500,7 @@ async function startServer() {
               makeId('expdef'),
               name,
               cleanEnum(body.category, VALID_EXPENSE_CATEGORIES, 'overig'),
-              cleanNum(body.defaultAmount, 0, -10000000, 10000000),
+              cleanNum(body.defaultAmount ?? body.amount, 0, -10000000, 10000000),
               cleanEnum(body.frequency, VALID_EXPENSE_FREQUENCIES, 'maandelijks'),
               cleanId(body.propertyId),
               cleanId(body.vehicleId),
@@ -1731,7 +1731,7 @@ async function startServer() {
             ).run(
               name,
               cleanEnum(body.category, VALID_EXPENSE_CATEGORIES, 'overig'),
-              cleanNum(body.defaultAmount, 0, -10000000, 10000000),
+              cleanNum(body.defaultAmount ?? body.amount, 0, -10000000, 10000000),
               cleanEnum(body.frequency, VALID_EXPENSE_FREQUENCIES, 'maandelijks'),
               cleanId(body.propertyId),
               cleanId(body.vehicleId),
@@ -2510,11 +2510,11 @@ async function startServer() {
           const active = d.active === false ? 0 : 1;
           if (isUpdate) {
             db.prepare(
-              'UPDATE expense_definitions SET name = ?, category = ?, amount = ?, frequency = ?, active = ?, notes = ?, updated_at = ? WHERE id = ?',
+              'UPDATE expense_definitions SET name = ?, category = ?, default_amount = ?, frequency = ?, active = ?, notes = ?, updated_at = ? WHERE id = ?',
             ).run(
               name,
               cat,
-              cleanNum(d.amount, 0, 0, 10000000),
+              cleanNum(d.defaultAmount ?? d.amount, 0, 0, 10000000),
               freq,
               active,
               cleanStr(d.notes, 300),
@@ -2523,12 +2523,12 @@ async function startServer() {
             );
           } else {
             db.prepare(
-              'INSERT INTO expense_definitions (id, name, category, amount, frequency, property_id, vehicle_id, active, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+              'INSERT INTO expense_definitions (id, name, category, default_amount, frequency, property_id, vehicle_id, active, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
             ).run(
               id,
               name,
               cat,
-              cleanNum(d.amount, 0, 0, 10000000),
+              cleanNum(d.defaultAmount ?? d.amount, 0, 0, 10000000),
               freq,
               cleanId(d.propertyId),
               cleanId(d.vehicleId),

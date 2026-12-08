@@ -217,7 +217,8 @@ export interface WorkspaceLike {
     id: string;
     name: string;
     category: string;
-    amount: number;
+    defaultAmount?: number;
+    amount?: number;
     frequency: string;
     active: boolean;
   }>;
@@ -319,7 +320,7 @@ export function buildFinancialContextSummary(
 
   const recurringExpense = workspace.expenseDefinitions
     .filter((e) => e.active)
-    .reduce((s, e) => s + toMonthly(e.amount || 0, e.frequency), 0);
+    .reduce((s, e) => s + toMonthly(e.defaultAmount ?? e.amount ?? 0, e.frequency), 0);
 
   // Use recurring definitions if present, otherwise fall back to booked entries monthly average
   const monthlyIncome =
@@ -394,7 +395,7 @@ export function buildFinancialContextSummary(
       naam: e.name,
       categorie: e.category,
       actief: e.active,
-      maandEquivalentEUR: Math.round(toMonthly(e.amount || 0, e.frequency)),
+      maandEquivalentEUR: Math.round(toMonthly(e.defaultAmount ?? e.amount ?? 0, e.frequency)),
     })),
     geboekteUitgaven: bookedExpenses,
     voertuigen: workspace.vehicles.map((v) => ({

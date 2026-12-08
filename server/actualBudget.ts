@@ -212,18 +212,18 @@ function mapExpenseCategory(
   if (/verzeker|insurance|ethias|axa|ag\b|kbc verzek|baloise|mutualiteit|cm\b/.test(combined)) {
     return { category: 'verzekering', confident: true };
   }
-  if (/rijbelasting|verkeersbelasting|road tax/.test(combined)) {
+  if (/rijbelasting|verkeersbelasting|car tax|road tax/.test(combined)) {
     return { category: 'rijbelasting', confident: true };
   }
   if (/onderhoud|maintenance|keuring|garage/.test(combined)) {
     return { category: 'onderhoud', confident: true };
   }
-  if (/herstell|repair/.test(combined)) return { category: 'herstelling', confident: true };
+  if (/herstell|repair|car repair/.test(combined)) return { category: 'herstelling', confident: true };
   if (/belasting|onroerend|ki\b|tax|gemeentebelasting/.test(combined)) {
     return { category: 'belasting_ki', confident: true };
   }
   if (
-    /huur|rent|huishuur|hypotheek|lening|krediet|afbetaling|wonen|housing|syndic|vaste kosten|vast|fixed|boodschap|grocer|supermarkt|colruyt|delhaize|aldi|lidl|albert heijn|carrefour|abonnement|subscription|netflix|spotify/.test(
+    /huur|rent|huishuur|shared expenses|shared costs|hypotheek|lening|krediet|afbetaling|wonen|housing|syndic|vaste kosten|\bvast\b|fixed|abonnement|subscription|fitness|basic-fit|\bgym\b|netflix|spotify|disney|icloud|apple|google one|microsoft|adobe|krant|tijdschrift|pension|pensioen/.test(
       combined,
     )
   ) {
@@ -240,13 +240,13 @@ function classifyAccount(name: string, offbudget: boolean, closed: boolean, bala
   if (/pensioen|pension/.test(lower)) {
     return { suggestedType: 'pensioensparen', recommendedInclude: !closed };
   }
-  if (/degiro|bolero|saxo|ibkr|interactive|lynx|bux|mexem|beleg|invest|etf|aandeel|stock|broker/.test(lower)) {
+  if (/degiro|bolero|saxo|ibkr|interactive|lynx|bux|mexem|beleg|invest|etf|aandeel|stock|broker|trezor|crypto|ledger|bitcoin/.test(lower)) {
     return { suggestedType: 'belegging', recommendedInclude: !closed };
   }
   if (/termijn/.test(lower)) {
     return { suggestedType: 'termijnrekening', recommendedInclude: !closed };
   }
-  if (/santander|spaar|saving|livret|medirect|nibc|keytrade|trade republic/.test(lower)) {
+  if (/santander|spaar|saving|livret|medirect|nibc|keytrade|trade republic|argenta/.test(lower)) {
     return { suggestedType: 'spaarboekje', recommendedInclude: !closed };
   }
   if (offbudget) {
@@ -415,6 +415,21 @@ export function parseActualBudgetZip(zipBuffer: Buffer): ActualBudgetParseResult
           targetKind = 'skip';
           issueMessage = 'Interne overboeking tussen rekeningen (standaard overgeslagen).';
           transferCount += 1;
+        } else if (acctInfo?.offbudget) {
+          status = 'transfer';
+          targetKind = 'skip';
+          issueMessage = 'Off-budget spaar-/beleggingsrekening (saldo al meegenomen bij Spaarproducten).';
+          transferCount += 1;
+        } else if (/^(starting balances?|beginsaldo)$/i.test(originalCategory.trim())) {
+          status = 'transfer';
+          targetKind = 'skip';
+          issueMessage = 'Beginsaldo van rekening (geen maandelijkse inkomst).';
+          transferCount += 1;
+        } else if (/^(investment|savings|investment\s*&\s*saving)$/i.test(originalCategory.trim())) {
+          status = 'transfer';
+          targetKind = 'skip';
+          issueMessage = 'Overdracht naar sparen/beleggen (geen vaste uitgave).';
+          transferCount += 1;
         } else if (rawCents < 0 && isFuelTransaction(originalCategory, categoryGroupName, payeeName)) {
           targetKind = 'fuel';
           mappedCategory = 'brandstof';
@@ -437,14 +452,16 @@ export function parseActualBudgetZip(zipBuffer: Buffer): ActualBudgetParseResult
             readyCount += 1;
           }
         } else {
-          targetKind = 'expense';
           const mapped = mapExpenseCategory(originalCategory, categoryGroupName, payeeName);
           mappedCategory = mapped.category;
           if (!mapped.confident) {
-            status = 'needs_review';
-            issueMessage = `Categorie "${originalCategory || payeeName || 'onbekend'}" niet automatisch herkend.`;
-            needsReviewCount += 1;
+            // Loose / variable spending (groceries, dining, shopping, etc.) is NOT a "vaste uitgave"
+            targetKind = 'skip';
+            status = 'ready';
+            issueMessage = 'Variabele / losse uitgave (geen vaste uitgave) — standaard overgeslagen.';
           } else {
+            targetKind = 'expense';
+            status = 'ready';
             readyCount += 1;
           }
         }
@@ -672,6 +689,9 @@ export function parseActualBudgetZip(zipBuffer: Buffer): ActualBudgetParseResult
             const isIncome = rawAmountCents > 0 || Boolean(catInfo?.isIncome);
             const absEur = Math.round(Math.abs(rawAmountCents)) / 100;
             const displayName = (sr.name || payeeName || catName || 'Gepland schema').trim();
+            if (!isIncome && isFuelTransaction(catName, grpName, displayName)) {
+              continue; // Fuel is tracked under Tankbeurten, not Vaste uitgaven
+            }
 
             const mappedCategory = isIncome
               ? mapIncomeCategory(catName, grpName, payeeName || displayName).category

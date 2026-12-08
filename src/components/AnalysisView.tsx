@@ -83,7 +83,7 @@ export function AnalysisView() {
 
     const monthlyFixedExpense = expenseDefinitions
       .filter((e) => e.active)
-      .reduce((sum, e) => sum + toMonthlyAmount(e.amount || 0, e.frequency), 0);
+      .reduce((sum, e) => sum + toMonthlyAmount(e.defaultAmount || 0, e.frequency), 0);
 
     const totalMortgage = properties.reduce((sum, p) => sum + (p.monthlyMortgage || 0), 0);
     const totalPropertyValue = properties.reduce((sum, p) => sum + (p.estimatedValue || 0), 0);

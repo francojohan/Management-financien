@@ -458,7 +458,7 @@ export function ActualBudgetImportPanel() {
             category: (rec.category in EXPENSE_CATEGORY_LABELS
               ? rec.category
               : 'overig') as ExpenseCategory,
-            amount: rec.amount,
+            defaultAmount: rec.amount,
             frequency: rec.frequency,
             active: true,
             notes: 'Herhaaldelijk patroon uit Actual Budget',
@@ -646,7 +646,7 @@ export function ActualBudgetImportPanel() {
               <div className="text-lg font-bold text-emerald-900">{counts.incomeReady}</div>
             </div>
             <div className="p-3 rounded-lg bg-blue-50 border border-blue-200">
-              <div className="text-[11px] text-blue-700">Uitgaven</div>
+              <div className="text-[11px] text-blue-700">Vaste uitgaven</div>
               <div className="text-lg font-bold text-blue-900">{counts.expenseReady}</div>
             </div>
             <div className="p-3 rounded-lg bg-purple-50 border border-purple-200">
@@ -885,7 +885,7 @@ export function ActualBudgetImportPanel() {
                   { id: 'all', label: `Alles (${rows.length})` },
                   { id: 'issues', label: `Te controleren (${counts.issues})` },
                   { id: 'income', label: `Inkomsten (${counts.incomeReady})` },
-                  { id: 'expense', label: `Uitgaven (${counts.expenseReady})` },
+                  { id: 'expense', label: `Vaste uitgaven (${counts.expenseReady})` },
                   { id: 'fuel', label: `Tankbeurten (${counts.fuelReady})` },
                   { id: 'transfer', label: `Overboekingen (${counts.transfers})` },
                 ] as { id: FilterMode; label: string }[]
@@ -1035,7 +1035,7 @@ export function ActualBudgetImportPanel() {
                         className="px-1.5 py-1 border border-slate-200 rounded bg-white text-xs"
                       >
                         <option value="income">Inkomst</option>
-                        <option value="expense">Uitgave</option>
+                        <option value="expense">Vaste uitgave</option>
                         <option value="fuel">Tankbeurt</option>
                         <option value="skip">Overslaan</option>
                       </select>
