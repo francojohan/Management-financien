@@ -223,10 +223,20 @@ function mapExpenseCategory(
     return { category: 'belasting_ki', confident: true };
   }
   if (
-    /huur|rent|huishuur|shared expenses|shared costs|hypotheek|lening|krediet|afbetaling|wonen|housing|syndic|vaste kosten|\bvast\b|fixed|abonnement|subscription|fitness|basic-fit|\bgym\b|netflix|spotify|disney|icloud|apple|google one|microsoft|adobe|krant|tijdschrift|pension|pensioen/.test(
+    /huur|rent|huishuur|shared expenses|shared costs|hypotheek|lening|krediet|afbetaling|wonen|housing|syndic/.test(
       combined,
     )
   ) {
+    return { category: 'huur', confident: true };
+  }
+  if (
+    /abonnement|subscription|fitness|basic-fit|\bgym\b|netflix|spotify|disney|icloud|apple|google one|microsoft|adobe|krant|tijdschrift/.test(
+      combined,
+    )
+  ) {
+    return { category: 'abonnement', confident: true };
+  }
+  if (/vaste kosten|\bvast\b|fixed|pension|pensioen/.test(combined)) {
     return { category: 'overig', confident: true };
   }
   return { category: 'overig', confident: false };

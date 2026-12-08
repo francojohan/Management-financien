@@ -1,4 +1,4 @@
-export type PropertyType = 'hoofdwoning' | 'verhuurd' | 'tweede_verblijf' | 'overig';
+export type PropertyType = 'hoofdwoning' | 'huurwoning' | 'verhuurd' | 'tweede_verblijf' | 'overig';
 
 export type IncomeCategory =
   | 'loon'
@@ -28,6 +28,8 @@ export type SavingsProductType =
 export type SavingsReturnType = 'kwartaalrendement' | 'jaarafrekening' | 'storting' | 'opname';
 
 export type ExpenseCategory =
+  | 'huur'
+  | 'abonnement'
   | 'gas'
   | 'elektriciteit'
   | 'water'
@@ -200,7 +202,8 @@ export interface FuelLog {
 }
 
 export const PROPERTY_TYPE_LABELS: Record<PropertyType, string> = {
-  hoofdwoning: 'Hoofdwoning (Eigen bewoning)',
+  hoofdwoning: 'Hoofdwoning (Eigen eigendom)',
+  huurwoning: 'Huurwoning (Gehuurd)',
   verhuurd: 'Verhuurde woning',
   tweede_verblijf: 'Tweede verblijf',
   overig: 'Overig vastgoed',
@@ -251,6 +254,8 @@ export const SAVINGS_RETURN_LABELS: Record<SavingsReturnType, string> = {
 };
 
 export const EXPENSE_CATEGORY_LABELS: Record<ExpenseCategory, string> = {
+  huur: 'Huur / Woonlast',
+  abonnement: 'Abonnementen & Lidmaatschap',
   gas: 'Gas',
   elektriciteit: 'Elektriciteit',
   water: 'Water',

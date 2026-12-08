@@ -65,6 +65,7 @@ type AnalysisTab = 'montecarlo' | 'fire' | 'inflation' | 'cashflow';
 
 export function AnalysisView() {
   const {
+    persons,
     savingsProducts,
     savingsReturns,
     incomeSources,
@@ -166,7 +167,21 @@ export function AnalysisView() {
       transferMonths > 0 ? Math.round(recentTransfers / transferMonths) : 0;
 
     const totalMortgage = properties.reduce((sum, p) => sum + (p.monthlyMortgage || 0), 0);
-    const totalPropertyValue = properties.reduce((sum, p) => sum + (p.estimatedValue || 0), 0);
+    const totalPropertyValue = properties
+      .filter((p) => p.propertyType !== 'huurwoning')
+      .reduce((sum, p) => sum + (p.estimatedValue || 0), 0);
+
+    // Detect partner income from Persons + IncomeSources if configured
+    const partnerPerson =
+      persons.find((p) => /partner|echtgen|vrouw|man|samenwonend/i.test(p.role || '')) ??
+      (persons.length >= 2 ? persons[1] : undefined);
+    const detectedPartnerIncome = partnerPerson
+      ? Math.round(
+          incomeSources
+            .filter((s) => s.active && s.personId === partnerPerson.id)
+            .reduce((sum, s) => sum + toMonthlyAmount(s.defaultAmount || 0, s.frequency), 0),
+        )
+      : 0;
 
     // Avoid double-counting car defs if already included in recurringFixedExpense
     const extraCarCostNotInFixed =
@@ -205,8 +220,10 @@ export function AnalysisView() {
       savingsRatePct,
       emergencyRunwayMonths,
       fireTarget,
+      detectedPartnerIncome,
     };
   }, [
+    persons,
     savingsProducts,
     savingsReturns,
     incomeSources,
@@ -260,7 +277,11 @@ export function AnalysisView() {
   const [myMonthlyIncome, setMyMonthlyIncome] = useState<number>(
     workspaceRefined.monthlyIncome || 2800,
   );
-  const [partnerMonthlyIncome, setPartnerMonthlyIncome] = useState<number>(3800);
+  const [partnerMonthlyIncome, setPartnerMonthlyIncome] = useState<number>(
+    workspaceRefined.detectedPartnerIncome > 0
+      ? workspaceRefined.detectedPartnerIncome
+      : 3800,
+  );
   const [customMyUpfrontPct, setCustomMyUpfrontPct] = useState<number>(50);
   const [customMyMonthlyPct, setCustomMyMonthlyPct] = useState<number>(42);
 

@@ -47,7 +47,13 @@ interface AuthenticatedRequest extends Request {
   sessionTokenHash?: string;
 }
 
-const VALID_PROPERTY_TYPES = new Set(['hoofdwoning', 'verhuurd', 'tweede_verblijf', 'overig']);
+const VALID_PROPERTY_TYPES = new Set([
+  'hoofdwoning',
+  'huurwoning',
+  'verhuurd',
+  'tweede_verblijf',
+  'overig',
+]);
 const VALID_INCOME_CATEGORIES = new Set([
   'loon',
   'pensioen',
@@ -78,6 +84,8 @@ const VALID_SAVINGS_RETURN_TYPES = new Set([
   'opname',
 ]);
 const VALID_EXPENSE_CATEGORIES = new Set([
+  'huur',
+  'abonnement',
   'gas',
   'elektriciteit',
   'water',

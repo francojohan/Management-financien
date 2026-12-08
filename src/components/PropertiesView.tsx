@@ -696,21 +696,25 @@ export function PropertiesView() {
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            {propForm.propertyType !== 'huurwoning' && (
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Geschatte waarde (€)
+                </label>
+                <NumericInput
+                  min={0}
+                  step="100"
+                  value={propForm.estimatedValue}
+                  onValueChange={(v) => setPropForm({ ...propForm, estimatedValue: v })}
+                  className="w-full px-3 py-2 text-sm font-num border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900/15"
+                />
+              </div>
+            )}
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">
-                Geschatte waarde (€)
-              </label>
-              <NumericInput
-                min={0}
-                step="100"
-                value={propForm.estimatedValue}
-                onValueChange={(v) => setPropForm({ ...propForm, estimatedValue: v })}
-                className="w-full px-3 py-2 text-sm font-num border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900/15"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                Maandelijkse hypotheek / last (€)
+                {propForm.propertyType === 'huurwoning'
+                  ? 'Maandelijkse huur (€)'
+                  : 'Maandelijkse hypotheek / last (€)'}
               </label>
               <NumericInput
                 min={0}

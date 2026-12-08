@@ -263,6 +263,8 @@ export function calculateVehicleMetrics(
   const totalLiters = fuelLogs.reduce((sum, l) => sum + (l.liters || 0), 0);
 
   const fixedCostBreakdown: Record<ExpenseCategory, number> = {
+    huur: 0,
+    abonnement: 0,
     gas: 0,
     elektriciteit: 0,
     water: 0,
