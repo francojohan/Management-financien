@@ -2263,6 +2263,104 @@ async function startServer() {
     }
   });
 
+  // --- MONTHLY BUDGET & JOINT ACCOUNT ALLOCATION ---
+  app.get('/api/workspace/allocation', requireAuth, (req: AuthenticatedRequest, res) => {
+    try {
+      const accountId = req.account!.id;
+      const result = withAccountDb(accountId, (db) => {
+        db.exec(`
+          CREATE TABLE IF NOT EXISTS budget_allocation (
+            id TEXT PRIMARY KEY,
+            joint_my_amount REAL NOT NULL DEFAULT 0,
+            joint_partner_amount REAL NOT NULL DEFAULT 0,
+            joint_note TEXT NOT NULL DEFAULT '',
+            product_pcts_json TEXT NOT NULL DEFAULT '{}',
+            updated_at TEXT NOT NULL
+          );
+        `);
+        const row = db
+          .prepare(
+            'SELECT joint_my_amount, joint_partner_amount, joint_note, product_pcts_json FROM budget_allocation WHERE id = ?',
+          )
+          .get('main') as
+          | {
+              joint_my_amount: number;
+              joint_partner_amount: number;
+              joint_note: string;
+              product_pcts_json: string;
+            }
+          | undefined;
+        let productPcts: Record<string, number> = {};
+        if (row?.product_pcts_json) {
+          try {
+            productPcts = JSON.parse(row.product_pcts_json);
+          } catch {
+            productPcts = {};
+          }
+        }
+        return {
+          jointMyAmount: Number(row?.joint_my_amount ?? 0),
+          jointPartnerAmount: Number(row?.joint_partner_amount ?? 0),
+          jointNote: row?.joint_note || '',
+          productPcts,
+        };
+      });
+      res.json(result);
+    } catch {
+      res.status(500).json({ error: 'Kon budgetverdeling niet laden.' });
+    }
+  });
+
+  app.put('/api/workspace/allocation', requireAuth, (req: AuthenticatedRequest, res) => {
+    try {
+      const accountId = req.account!.id;
+      const jointMyAmount = cleanNum(req.body?.jointMyAmount, 0, 0, 1000000);
+      const jointPartnerAmount = cleanNum(req.body?.jointPartnerAmount, 0, 0, 1000000);
+      const jointNote = cleanStr(req.body?.jointNote, 300);
+      const rawPcts = req.body?.productPcts;
+      const cleanPcts: Record<string, number> = {};
+      if (rawPcts && typeof rawPcts === 'object') {
+        for (const [k, v] of Object.entries(rawPcts as Record<string, unknown>)) {
+          const cid = cleanId(k);
+          if (cid) {
+            cleanPcts[cid] = cleanNum(v, 0, 0, 100);
+          }
+        }
+      }
+      const now = new Date().toISOString();
+      withAccountDb(accountId, (db) => {
+        db.exec(`
+          CREATE TABLE IF NOT EXISTS budget_allocation (
+            id TEXT PRIMARY KEY,
+            joint_my_amount REAL NOT NULL DEFAULT 0,
+            joint_partner_amount REAL NOT NULL DEFAULT 0,
+            joint_note TEXT NOT NULL DEFAULT '',
+            product_pcts_json TEXT NOT NULL DEFAULT '{}',
+            updated_at TEXT NOT NULL
+          );
+        `);
+        db.prepare(
+          `INSERT INTO budget_allocation (id, joint_my_amount, joint_partner_amount, joint_note, product_pcts_json, updated_at)
+           VALUES ('main', ?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET
+             joint_my_amount = excluded.joint_my_amount,
+             joint_partner_amount = excluded.joint_partner_amount,
+             joint_note = excluded.joint_note,
+             product_pcts_json = excluded.product_pcts_json,
+             updated_at = excluded.updated_at`,
+        ).run(jointMyAmount, jointPartnerAmount, jointNote, JSON.stringify(cleanPcts), now);
+      });
+      res.json({
+        jointMyAmount,
+        jointPartnerAmount,
+        jointNote,
+        productPcts: cleanPcts,
+      });
+    } catch {
+      res.status(500).json({ error: 'Kon budgetverdeling niet opslaan.' });
+    }
+  });
+
   // --- AI ADVISOR SETTINGS & CHAT ---
   app.get('/api/ai/settings', requireAuth, (req: AuthenticatedRequest, res) => {
     try {

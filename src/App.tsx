@@ -34,7 +34,7 @@ import type { AppSection } from './types/finance';
 const NAV_ITEMS: { id: AppSection; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
   { id: 'inkomsten', label: 'Inkomsten', icon: Wallet },
-  { id: 'vastgoed', label: 'Vastgoed', icon: Building2 },
+  { id: 'vastgoed', label: 'Wonen & Vastgoed', icon: Building2 },
   { id: 'sparen', label: 'Spaarproducten', icon: Landmark },
   { id: 'uitgaven', label: 'Vaste uitgaven', icon: Receipt },
   { id: 'autos', label: "Auto's", icon: Car },

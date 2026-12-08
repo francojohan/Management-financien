@@ -42,17 +42,22 @@ export function computeWealthBreakdown(
   buckets: WealthBucket[];
   cashTotal: number;
   investTotal: number;
+  pensioenTotal: number;
+  liquidTotal: number;
   propertyTotal: number;
   weightedCashRatePct: number;
 } {
   let cashTotal = 0;
   let cashWeightedRate = 0;
   let investTotal = 0;
+  let pensioenTotal = 0;
 
   for (const p of savingsProducts) {
     if (!p.active) continue;
     const bal = Math.max(0, p.currentBalance || 0);
-    if (p.productType === 'belegging' || p.productType === 'pensioensparen') {
+    if (p.productType === 'pensioensparen') {
+      pensioenTotal += bal;
+    } else if (p.productType === 'belegging') {
       investTotal += bal;
     } else {
       cashTotal += bal;
@@ -61,14 +66,14 @@ export function computeWealthBreakdown(
     }
   }
 
-  const propertyTotal = properties.reduce(
-    (sum, p) => sum + Math.max(0, p.estimatedValue || 0),
-    0,
-  );
+  const propertyTotal = properties
+    .filter((p) => p.propertyType !== 'huurwoning')
+    .reduce((sum, p) => sum + Math.max(0, p.estimatedValue || 0), 0);
 
   const buckets: WealthBucket[] = [
     { name: 'Spaargeld & Cash', value: Math.round(cashTotal), color: '#0ea5e9' },
-    { name: 'Beleggingen & Pensioen', value: Math.round(investTotal), color: '#6366f1' },
+    { name: 'Beleggingen (vrij)', value: Math.round(investTotal), color: '#6366f1' },
+    { name: 'Pensioensparen (geblokkeerd)', value: Math.round(pensioenTotal), color: '#f59e0b' },
     { name: 'Vastgoed', value: Math.round(propertyTotal), color: '#10b981' },
   ].filter((b) => b.value > 0);
 
@@ -76,6 +81,8 @@ export function computeWealthBreakdown(
     buckets,
     cashTotal: Math.round(cashTotal),
     investTotal: Math.round(investTotal),
+    pensioenTotal: Math.round(pensioenTotal),
+    liquidTotal: Math.round(cashTotal + investTotal),
     propertyTotal: Math.round(propertyTotal),
     weightedCashRatePct:
       cashTotal > 0 ? Math.round((cashWeightedRate / cashTotal) * 10) / 10 : 1.5,

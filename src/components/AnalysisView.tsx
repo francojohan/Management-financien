@@ -1,10 +1,12 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   Car,
+  CheckCircle2,
   Flame,
   Home,
   Lightbulb,
+  Lock,
   PieChart as PieChartIcon,
   RefreshCw,
   ShieldAlert,
@@ -61,10 +63,11 @@ function toMonthlyAmount(amount: number, frequency: string): number {
   }
 }
 
-type AnalysisTab = 'montecarlo' | 'fire' | 'inflation' | 'cashflow';
+type AnalysisTab = 'montecarlo' | 'allocation' | 'fire' | 'inflation' | 'cashflow';
 
 export function AnalysisView() {
   const {
+    authMode,
     persons,
     savingsProducts,
     savingsReturns,
@@ -74,13 +77,59 @@ export function AnalysisView() {
     expenseEntries,
     properties,
     fuelLogs,
+    showToast,
   } = useFinance();
 
   const [activeTab, setActiveTab] = useState<AnalysisTab>('montecarlo');
+  const [jointMyAmount, setJointMyAmount] = useState<number>(0);
+  const [jointPartnerAmount, setJointPartnerAmount] = useState<number>(0);
+  const [jointNote, setJointNote] = useState<string>(
+    'Huur, boodschappen, nutsvoorzieningen & gedeelde leefkosten',
+  );
+  const [productPcts, setProductPcts] = useState<Record<string, number>>({});
+  const [savingAllocation, setSavingAllocation] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (authMode !== 'standalone') return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch('/api/workspace/allocation', { credentials: 'same-origin' });
+        if (!res.ok) return;
+        const data = (await res.json()) as {
+          jointMyAmount?: number;
+          jointPartnerAmount?: number;
+          jointNote?: string;
+          productPcts?: Record<string, number>;
+        };
+        if (cancelled) return;
+        if (typeof data.jointMyAmount === 'number') setJointMyAmount(data.jointMyAmount);
+        if (typeof data.jointPartnerAmount === 'number') {
+          setJointPartnerAmount(data.jointPartnerAmount);
+        }
+        if (typeof data.jointNote === 'string' && data.jointNote) setJointNote(data.jointNote);
+        if (data.productPcts && typeof data.productPcts === 'object') {
+          setProductPcts(data.productPcts);
+        }
+      } catch {
+        // ignore
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [authMode]);
 
   const workspaceRefined = useMemo(() => {
     const activeSavings = savingsProducts.filter((p) => p.active);
     const totalLiquid = activeSavings.reduce((sum, p) => sum + (p.currentBalance || 0), 0);
+    // Locked retirement funds (pensioensparen) cannot be used for emergency buffer or house down payment
+    const freeLiquid = activeSavings
+      .filter((p) => p.productType !== 'pensioensparen')
+      .reduce((sum, p) => sum + (p.currentBalance || 0), 0);
+    const lockedPensionTotal = activeSavings
+      .filter((p) => p.productType === 'pensioensparen')
+      .reduce((sum, p) => sum + (p.currentBalance || 0), 0);
 
     let weightedReturn = 0;
     let weightedVol = 0;
@@ -199,12 +248,12 @@ export function AnalysisView() {
     const savingsRatePct =
       monthlyIncome > 0 ? Math.round((netMonthlyCashflow / monthlyIncome) * 1000) / 10 : 0;
     const emergencyRunwayMonths =
-      totalMonthlyOutflow > 0 ? Math.round((totalLiquid / totalMonthlyOutflow) * 10) / 10 : 0;
+      totalMonthlyOutflow > 0 ? Math.round((freeLiquid / totalMonthlyOutflow) * 10) / 10 : 0;
     const fireTarget = Math.round(totalMonthlyOutflow * 12 * 25);
 
     // Realistic house buying capacity (6-month emergency buffer + 25% upfront = 20% down + 5% costs; max 33% DTI)
     const emergencyBuffer = totalMonthlyOutflow * 6;
-    const investableForDown = Math.max(0, totalLiquid - emergencyBuffer);
+    const investableForDown = Math.max(0, freeLiquid - emergencyBuffer);
     const maxPriceByCash = investableForDown / 0.25;
     const maxMonthlyMortgageRoom = Math.max(0, monthlyIncome * 0.33 - totalMortgage);
     const maxLoanByIncome = (maxMonthlyMortgageRoom / 5.8) * 1000;
@@ -229,6 +278,9 @@ export function AnalysisView() {
       emergencyRunwayMonths,
       fireTarget,
       detectedPartnerIncome,
+      freeLiquid: Math.round(freeLiquid),
+      lockedPensionTotal: Math.round(lockedPensionTotal),
+      monthlyFixedPersonal: Math.round(monthlyFixedExpense),
     };
   }, [
     persons,
@@ -509,6 +561,7 @@ export function AnalysisView() {
         {(
           [
             { id: 'montecarlo', label: 'Monte Carlo & Partner-aankoop', icon: Activity },
+            { id: 'allocation', label: 'Geldstroom & Verdeling', icon: Users },
             { id: 'fire', label: 'FIRE, Spaarquote & Buffer', icon: Flame },
             { id: 'inflation', label: 'Vermogensspreiding & Inflatie', icon: PieChartIcon },
             { id: 'cashflow', label: 'Cashflowtrends (12 mnd)', icon: Wallet },
@@ -1272,6 +1325,238 @@ export function AnalysisView() {
           </div>
         </>
       )}
+
+      {activeTab === 'allocation' && (() => {
+        const personalOutflow =
+          workspaceRefined.monthlyFixedPersonal + workspaceRefined.monthlyCarCost;
+        const freeToAllocate = Math.max(
+          0,
+          workspaceRefined.monthlyIncome - jointMyAmount - personalOutflow,
+        );
+        const allocatableProducts = savingsProducts.filter(
+          (p) => p.active && p.productType !== 'pensioensparen',
+        );
+        const lockedPensionProducts = savingsProducts.filter(
+          (p) => p.active && p.productType === 'pensioensparen',
+        );
+        const totalPct = allocatableProducts.reduce(
+          (s, p) => s + (productPcts[p.id] ?? 0),
+          0,
+        );
+
+        const saveAllocation = async () => {
+          setSavingAllocation(true);
+          try {
+            if (authMode === 'standalone') {
+              const res = await fetch('/api/workspace/allocation', {
+                method: 'PUT',
+                credentials: 'same-origin',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  jointMyAmount,
+                  jointPartnerAmount,
+                  jointNote,
+                  productPcts,
+                }),
+              });
+              if (!res.ok) throw new Error('Opslaan mislukt');
+            }
+            const allocatedMonthly = Math.round((freeToAllocate * Math.min(100, totalPct)) / 100);
+            if (allocatedMonthly > 0) {
+              setMonthlyContribution(allocatedMonthly);
+            }
+            showToast('Maandelijkse geldverdeling opgeslagen en toegepast op Monte Carlo');
+          } catch {
+            showToast('Kon geldverdeling niet opslaan');
+          } finally {
+            setSavingAllocation(false);
+          }
+        };
+
+        return (
+          <div className="space-y-6">
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              {/* Joint Household Account */}
+              <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-4">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <Users className="w-4 h-4 text-indigo-600" />
+                    <h2 className="text-sm font-semibold text-slate-900">
+                      Gemeenschappelijke rekening (Partner)
+                    </h2>
+                  </div>
+                  <span className="text-xs font-semibold px-2.5 py-1 rounded-full bg-indigo-50 text-indigo-800 border border-indigo-200">
+                    Totaal: {formatEUR(jointMyAmount + jointPartnerAmount, 0)}/mnd
+                  </span>
+                </div>
+                <p className="text-xs text-slate-500">
+                  Stort elke maand een vast bedrag naar de gezamenlijke rekening voor huur,
+                  boodschappen en gedeelde kosten.
+                </p>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Jouw storting (€/mnd)
+                    </label>
+                    <NumericInput
+                      min={0}
+                      step={10}
+                      value={jointMyAmount}
+                      onValueChange={setJointMyAmount}
+                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Storting partner (€/mnd)
+                    </label>
+                    <NumericInput
+                      min={0}
+                      step={10}
+                      value={jointPartnerAmount}
+                      onValueChange={setJointPartnerAmount}
+                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Wat dekt deze rekening?
+                  </label>
+                  <input
+                    type="text"
+                    value={jointNote}
+                    onChange={(e) => setJointNote(e.target.value)}
+                    className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
+                  />
+                </div>
+
+                <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs space-y-1">
+                  <div className="flex justify-between">
+                    <span className="text-slate-600">Netto maandinkomen:</span>
+                    <strong className="text-slate-900">
+                      {formatEUR(workspaceRefined.monthlyIncome, 0)}
+                    </strong>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-slate-600">− Gemeenschappelijke rekening (jouw deel):</span>
+                    <span className="text-slate-900">− {formatEUR(jointMyAmount, 0)}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-slate-600">− Eigen vaste uitgaven &amp; auto:</span>
+                    <span className="text-slate-900">− {formatEUR(personalOutflow, 0)}</span>
+                  </div>
+                  <div className="flex justify-between pt-1.5 border-t border-slate-200 font-semibold">
+                    <span className="text-emerald-800">Vrij te verdelen (sparen/beleggen):</span>
+                    <span className="text-emerald-700">{formatEUR(freeToAllocate, 0)}/mnd</span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Percentage Allocation to Savings & Investments */}
+              <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-4">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h2 className="text-sm font-semibold text-slate-900">
+                      Verdeling naar Spaarproducten &amp; Beleggingen
+                    </h2>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Verdeel de resterende {formatEUR(freeToAllocate, 0)}/mnd procentueel over uw
+                      rekeningen.
+                    </p>
+                  </div>
+                  <span
+                    className={`text-xs font-semibold px-2.5 py-1 rounded-full border ${
+                      Math.round(totalPct) === 100
+                        ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                        : 'bg-amber-50 text-amber-800 border-amber-200'
+                    }`}
+                  >
+                    Totaal: {Math.round(totalPct)}%
+                  </span>
+                </div>
+
+                {allocatableProducts.length === 0 ? (
+                  <p className="text-xs text-slate-500 py-6 text-center">
+                    Voeg eerst spaar- of beleggingsproducten toe (zoals Santander of DEGIRO) onder
+                    Spaarproducten.
+                  </p>
+                ) : (
+                  <div className="space-y-3">
+                    {allocatableProducts.map((p) => {
+                      const pct = productPcts[p.id] ?? 0;
+                      const eurPerMonth = Math.round((freeToAllocate * pct) / 100);
+                      return (
+                        <div
+                          key={p.id}
+                          className="p-3 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-between gap-3"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-xs font-semibold text-slate-900 truncate">
+                              {p.name}
+                            </div>
+                            <div className="text-[11px] text-slate-500">
+                              Huidig saldo: {formatEUR(p.currentBalance, 0)}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <NumericInput
+                              min={0}
+                              max={100}
+                              step={5}
+                              value={pct}
+                              onValueChange={(v) =>
+                                setProductPcts((prev) => ({
+                                  ...prev,
+                                  [p.id]: Math.max(0, Math.min(100, v)),
+                                }))
+                              }
+                              className="w-20 px-2 py-1 text-xs border border-slate-300 rounded-md bg-white text-right"
+                            />
+                            <span className="text-xs text-slate-500">%</span>
+                            <span className="w-24 text-right text-xs font-semibold text-indigo-700">
+                              {formatEUR(eurPerMonth, 0)}/mnd
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {lockedPensionProducts.length > 0 && (
+                  <div className="p-3 rounded-lg bg-amber-50/70 border border-amber-200 text-xs text-amber-950 flex items-start gap-2">
+                    <Lock className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                    <div>
+                      <span className="font-semibold">
+                        Geblokkeerd tot pensioen ({formatEUR(workspaceRefined.lockedPensionTotal, 0)}):
+                      </span>{' '}
+                      {lockedPensionProducts.map((p) => p.name).join(', ')} wordt apart gevolgd en
+                      niet meegeteld als vrije noodbuffer of eigen inbreng.
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex justify-end pt-2">
+                  <button
+                    type="button"
+                    disabled={savingAllocation}
+                    onClick={() => void saveAllocation()}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-indigo-600 rounded-lg hover:bg-indigo-700 disabled:opacity-50"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    {savingAllocation
+                      ? 'Opslaan...'
+                      : 'Opslaan & toepassen op Monte Carlo'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {activeTab === 'fire' && (
         <div className="space-y-6">
