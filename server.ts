@@ -6,6 +6,7 @@ import {
   type AiAction,
   generateSectionInsight,
   getAiSettings,
+  interpretActualBudgetWithAi,
   runAiChat,
   saveAiSettings,
   toPublicAiSettings,
@@ -2025,6 +2026,30 @@ async function startServer() {
       }
     },
   );
+
+  app.post('/api/import/actual-budget/ai-interpret', requireAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      const { budgetName, accounts, categoryGroups } = req.body ?? {};
+      if (!Array.isArray(accounts) || !Array.isArray(categoryGroups)) {
+        res.status(400).json({ error: 'Ongeldige Actual Budget metadata.' });
+        return;
+      }
+      const workspace = readFullWorkspace(req.account!.id);
+      const interpretation = await interpretActualBudgetWithAi(req.account!.id, workspace, {
+        budgetName: typeof budgetName === 'string' ? budgetName : 'Actual Budget',
+        accounts,
+        categoryGroups,
+      });
+      res.json(interpretation);
+    } catch (err) {
+      res.status(400).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Kon Actual Budget-gegevens niet met AI interpreteren.',
+      });
+    }
+  });
 
   // --- AI ADVISOR SETTINGS & CHAT ---
   app.get('/api/ai/settings', requireAuth, (req: AuthenticatedRequest, res) => {

@@ -98,12 +98,7 @@ export function AiContextInsightCard({
     [],
   );
 
-  // Auto-fetch once per section when AI is configured
-  useEffect(() => {
-    if (authMode !== 'standalone' || aiConfigured !== true) return;
-    if (cache[activeSection]) return;
-    void fetchInsight(activeSection);
-  }, [authMode, aiConfigured, activeSection, cache, fetchInsight]);
+  // Manual-only: do not auto-fetch on tab switch to avoid API rate limits
 
   if (authMode !== 'standalone') {
     return null;
@@ -139,7 +134,7 @@ export function AiContextInsightCard({
               className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-indigo-700 bg-white border border-indigo-200 rounded-md hover:bg-indigo-50 disabled:opacity-50"
             >
               <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} />
-              {loading ? 'Analyseren...' : current ? 'Ververs' : 'Analyseer'}
+              {loading ? 'Analyseren...' : current ? 'Ververs' : 'Genereer AI-samenvatting'}
             </button>
           )}
           <button
@@ -180,6 +175,13 @@ export function AiContextInsightCard({
               >
                 AI instellen
               </button>
+            </div>
+          )}
+
+          {aiConfigured && !current && !loading && !error && (
+            <div className="text-xs text-slate-600">
+              Klik op <strong>Genereer AI-samenvatting</strong> om een korte duiding en suggesties
+              voor deze pagina op te halen.
             </div>
           )}
 

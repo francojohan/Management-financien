@@ -252,6 +252,7 @@ function summarizeBookedEntries(
     name?: string;
     sourceName?: string;
   }>,
+  includeRecent = true,
 ) {
   let total = 0;
   const byCategory: Record<string, number> = {};
@@ -270,44 +271,47 @@ function summarizeBookedEntries(
 
   const sortedMonths = Object.entries(byMonth)
     .sort(([a], [b]) => b.localeCompare(a))
-    .slice(0, 12);
+    .slice(0, 6);
   const avgMonthly =
     sortedMonths.length > 0
       ? sortedMonths.reduce((s, [, v]) => s + v, 0) / sortedMonths.length
       : 0;
 
-  const recentEntries = [...entries]
-    .sort((a, b) => (b.date || '').localeCompare(a.date || ''))
-    .slice(0, 20)
-    .map((e) => ({
-      id: e.id,
-      datum: e.date,
-      omschrijving: e.sourceName || e.name || e.category,
-      categorie: e.category,
-      bedragEUR: Math.round((e.amount || 0) * 100) / 100,
-    }));
+  const recentEntries = includeRecent
+    ? [...entries]
+      .sort((a, b) => (b.date || '').localeCompare(a.date || ''))
+      .slice(0, 8)
+      .map((e) => ({
+        id: e.id,
+        datum: e.date,
+        omschrijving: (e.sourceName || e.name || e.category).slice(0, 40),
+        categorie: e.category,
+        bedragEUR: Math.round((e.amount || 0) * 100) / 100,
+      }))
+    : undefined;
 
   return {
-    aantalBoekingen: entries.length,
+    aantal: entries.length,
     totaalEUR: Math.round(total * 100) / 100,
-    gemiddeldPerMaandOpBasisVanBoekingenEUR: Math.round(avgMonthly),
+    gemPerMaandEUR: Math.round(avgMonthly),
     perCategorieEUR: byCategory,
-    laatste12MaandenEUR: Object.fromEntries(sortedMonths),
-    recenteBoekingen: recentEntries,
+    laatste6MaandenEUR: Object.fromEntries(sortedMonths),
+    ...(recentEntries ? { recent: recentEntries } : {}),
   };
 }
 
 export function buildFinancialContextSummary(
   workspace: WorkspaceLike,
   activeSection?: string,
+  compact = false,
 ): string {
   const activeSavings = workspace.savingsProducts.filter((p) => p.active);
   const totalLiquid = activeSavings.reduce((s, p) => s + (p.currentBalance || 0), 0);
   const totalProperty = workspace.properties.reduce((s, p) => s + (p.estimatedValue || 0), 0);
   const totalMortgage = workspace.properties.reduce((s, p) => s + (p.monthlyMortgage || 0), 0);
 
-  const bookedIncomes = summarizeBookedEntries(workspace.incomeEntries);
-  const bookedExpenses = summarizeBookedEntries(workspace.expenseEntries);
+  const bookedIncomes = summarizeBookedEntries(workspace.incomeEntries, !compact);
+  const bookedExpenses = summarizeBookedEntries(workspace.expenseEntries, !compact);
 
   const recurringIncome = workspace.incomeSources
     .filter((i) => i.active)
@@ -319,13 +323,9 @@ export function buildFinancialContextSummary(
 
   // Use recurring definitions if present, otherwise fall back to booked entries monthly average
   const monthlyIncome =
-    recurringIncome > 0
-      ? recurringIncome
-      : bookedIncomes.gemiddeldPerMaandOpBasisVanBoekingenEUR;
+  recurringIncome > 0 ? recurringIncome : bookedIncomes.gemPerMaandEUR;
   const monthlyFixedExpense =
-    recurringExpense > 0
-      ? recurringExpense
-      : bookedExpenses.gemiddeldPerMaandOpBasisVanBoekingenEUR;
+  recurringExpense > 0 ? recurringExpense : bookedExpenses.gemPerMaandEUR;
 
   const cutoff = new Date();
   cutoff.setFullYear(cutoff.getFullYear() - 1);
@@ -406,7 +406,7 @@ export function buildFinancialContextSummary(
     tankbeurtenAantal: workspace.fuelLogs.length,
   };
 
-  return JSON.stringify(summary, null, 2);
+  return JSON.stringify(summary);
 }
 
 export const AI_DISCLAIMER =
@@ -453,6 +453,7 @@ export async function runAiChat(
   messages: AiChatMessage[],
   activeSection?: string,
   includeActionInstructions = true,
+  maxOutputTokens = 800,
 ): Promise<{
   reply: string;
   actions: AiAction[];
@@ -460,33 +461,37 @@ export async function runAiChat(
   model: string;
 }> {
   const settings = getAiSettings(accountId);
-  const contextJson = buildFinancialContextSummary(workspace, activeSection);
+  const contextJson = buildFinancialContextSummary(
+    workspace,
+    activeSection,
+    !includeActionInstructions,
+  );
 
   const actionGuide = includeActionInstructions
     ? [
-        '',
-        'APP-ACTIES UITVOEREN:',
-        'Wanneer de gebruiker je uitdrukkelijk vraagt om gegevens toe te voegen, te wijzigen, te verwijderen, instellingen aan te passen, of naar een pagina te navigeren, voeg dan helemaal onderaan je antwoord exact één codeblok toe met ```ai-actions ... ``` met een JSON-array van acties.',
-        'Ondersteunde acties:',
-        '- {"type":"add_item","collection":"persons|properties|incomeSources|incomeEntries|savingsProducts|savingsReturns|expenseDefinitions|expenseEntries|vehicles|fuelLogs","data":{...},"label":"Korte omschrijving"}',
-        '- {"type":"update_item","collection":"...","id":"BESTAAND_ID","data":{...},"label":"Korte omschrijving"}',
-        '- {"type":"delete_item","collection":"...","id":"BESTAAND_ID","label":"Korte omschrijving"}',
-        '- {"type":"update_profile","data":{"currency":"EUR|USD|GBP"},"label":"Munteenheid wijzigen"}',
-        '- {"type":"navigate","section":"dashboard|inkomsten|vastgoed|sparen|uitgaven|autos|analyse|import","label":"Open pagina"}',
-        '- {"type":"reset_workspace","label":"Alle gegevens wissen"}',
-        'Velden per collectie:',
-        '- persons: {name, role, notes}',
-        '- properties: {name, propertyType ("hoofdwoning"|"verhuurd"|"tweede_verblijf"|"overig"), address, estimatedValue, financialRegime, monthlyMortgage, notes}',
-        '- incomeSources: {name, category ("loon"|"pensioen"|"onderhoudsgeld"|"uitkering_kinderbijslag"|"dividend_rente"|"diverse"|"huur"|"seizoensverhuur"|"energie"|"parking_garage"|"subsidie_premie"|"overig"), defaultAmount, frequency ("maandelijks"|"driemaandelijks"|"jaarlijks"|"eenmalig"), active, notes}',
-        '- incomeEntries: {sourceName, category, amount, date ("YYYY-MM-DD"), notes}',
-        '- savingsProducts: {name, institution, productType ("spaarboekje"|"termijnrekening"|"pensioensparen"|"belegging"|"overig"), initialBalance, currentBalance, expectedReturnRate, active, notes}',
-        '- savingsReturns: {productId, productName, returnType ("kwartaalrendement"|"jaarafrekening"|"storting"|"opname"), amount, date ("YYYY-MM-DD"), notes}',
-        '- expenseDefinitions: {name, category ("gas"|"elektriciteit"|"water"|"internet_telecom"|"verzekering"|"rijbelasting"|"onderhoud"|"herstelling"|"belasting_ki"|"overig"), amount, frequency ("maandelijks"|"driemaandelijks"|"jaarlijks"|"variabel"), active, notes}',
-        '- expenseEntries: {name, category, amount, date ("YYYY-MM-DD"), notes}',
-        '- vehicles: {name, licensePlate, fuelType ("benzine"|"diesel"|"hybride"|"elektrisch"|"lpg_cng"), currentOdometer, notes}',
-        '- fuelLogs: {vehicleId, vehicleName, date ("YYYY-MM-DD"), odometer, liters, totalCost, notes}',
-        'Gebruik voor update_item/delete_item altijd het exacte id uit het overzicht. Voeg GEEN ai-actions blok toe als de gebruiker alleen om advies of analyse vraagt.',
-      ]
+      '',
+      'APP-ACTIES UITVOEREN:',
+      'Wanneer de gebruiker je uitdrukkelijk vraagt om gegevens toe te voegen, te wijzigen, te verwijderen, instellingen aan te passen, of naar een pagina te navigeren, voeg dan helemaal onderaan je antwoord exact één codeblok toe met ```ai-actions ... ``` met een JSON-array van acties.',
+      'Ondersteunde acties:',
+      '- {"type":"add_item","collection":"persons|properties|incomeSources|incomeEntries|savingsProducts|savingsReturns|expenseDefinitions|expenseEntries|vehicles|fuelLogs","data":{...},"label":"Korte omschrijving"}',
+      '- {"type":"update_item","collection":"...","id":"BESTAAND_ID","data":{...},"label":"Korte omschrijving"}',
+      '- {"type":"delete_item","collection":"...","id":"BESTAAND_ID","label":"Korte omschrijving"}',
+      '- {"type":"update_profile","data":{"currency":"EUR|USD|GBP"},"label":"Munteenheid wijzigen"}',
+      '- {"type":"navigate","section":"dashboard|inkomsten|vastgoed|sparen|uitgaven|autos|analyse|import","label":"Open pagina"}',
+      '- {"type":"reset_workspace","label":"Alle gegevens wissen"}',
+      'Velden per collectie:',
+      '- persons: {name, role, notes}',
+      '- properties: {name, propertyType ("hoofdwoning"|"verhuurd"|"tweede_verblijf"|"overig"), address, estimatedValue, financialRegime, monthlyMortgage, notes}',
+      '- incomeSources: {name, category ("loon"|"pensioen"|"onderhoudsgeld"|"uitkering_kinderbijslag"|"dividend_rente"|"diverse"|"huur"|"seizoensverhuur"|"energie"|"parking_garage"|"subsidie_premie"|"overig"), defaultAmount, frequency ("maandelijks"|"driemaandelijks"|"jaarlijks"|"eenmalig"), active, notes}',
+      '- incomeEntries: {sourceName, category, amount, date ("YYYY-MM-DD"), notes}',
+      '- savingsProducts: {name, institution, productType ("spaarboekje"|"termijnrekening"|"pensioensparen"|"belegging"|"overig"), initialBalance, currentBalance, expectedReturnRate, active, notes}',
+      '- savingsReturns: {productId, productName, returnType ("kwartaalrendement"|"jaarafrekening"|"storting"|"opname"), amount, date ("YYYY-MM-DD"), notes}',
+      '- expenseDefinitions: {name, category ("gas"|"elektriciteit"|"water"|"internet_telecom"|"verzekering"|"rijbelasting"|"onderhoud"|"herstelling"|"belasting_ki"|"overig"), amount, frequency ("maandelijks"|"driemaandelijks"|"jaarlijks"|"variabel"), active, notes}',
+      '- expenseEntries: {name, category, amount, date ("YYYY-MM-DD"), notes}',
+      '- vehicles: {name, licensePlate, fuelType ("benzine"|"diesel"|"hybride"|"elektrisch"|"lpg_cng"), currentOdometer, notes}',
+      '- fuelLogs: {vehicleId, vehicleName, date ("YYYY-MM-DD"), odometer, liters, totalCost, notes}',
+      'Gebruik voor update_item/delete_item altijd het exacte id uit het overzicht. Voeg GEEN ai-actions blok toe als de gebruiker alleen om advies of analyse vraagt.',
+    ]
     : [];
 
   const systemPrompt = [
@@ -504,10 +509,10 @@ export async function runAiChat(
 
   const cleanMessages = messages
     .filter((m) => (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string')
-    .slice(-16)
+    .slice(-8)
     .map((m) => ({
       role: m.role,
-      content: m.content.trim().slice(0, 4000),
+      content: m.content.trim().slice(0, 1500),
     }))
     .filter((m) => m.content.length > 0);
 
@@ -561,6 +566,7 @@ export async function runAiChat(
     contents,
     config: {
       systemInstruction: systemPrompt,
+      maxOutputTokens,
     },
   });
 
@@ -616,6 +622,7 @@ export async function generateSectionInsight(
     [{ role: 'user', content: prompt }],
     activeSection,
     false,
+    450,
   );
 
   let summary = '';

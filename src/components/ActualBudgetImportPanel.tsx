@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   FileWarning,
   RefreshCw,
+  Sparkles,
   Upload,
   XCircle,
 } from 'lucide-react';
@@ -28,6 +29,7 @@ const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 export function ActualBudgetImportPanel() {
   const {
+    authMode,
     parseActualBudgetZip,
     importIncomeEntries,
     importExpenseEntries,
@@ -48,6 +50,152 @@ export function ActualBudgetImportPanel() {
   const [importing, setImporting] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
   const [importSummary, setImportSummary] = useState<string | null>(null);
+  const [aiInterpreting, setAiInterpreting] = useState(false);
+  const [aiSummary, setAiSummary] = useState<string | null>(null);
+  const [aiDisclaimer, setAiDisclaimer] = useState<string | null>(null);
+  const [aiNote, setAiNote] = useState<string | null>(null);
+
+  const runAiInterpretation = async (
+    parsed: ActualBudgetParseResult,
+    activeGranularity: 'aggregated' | 'raw',
+  ) => {
+    if (authMode !== 'standalone') return;
+    setAiInterpreting(true);
+    setAiNote(null);
+
+    try {
+      const catMap = new Map<
+        string,
+        {
+          key: string;
+          originalCategory: string;
+          categoryGroupName: string;
+          direction: 'income' | 'expense';
+          samplePayees: string[];
+          count: number;
+          totalEur: number;
+        }
+      >();
+
+      for (const tx of parsed.transactions) {
+        if (tx.status === 'transfer' || tx.status === 'error') continue;
+        const direction: 'income' | 'expense' = tx.rawCents >= 0 ? 'income' : 'expense';
+        const orig = tx.originalCategory || '';
+        const grp = tx.categoryGroupName || '';
+        const key = `${direction}__${orig}__${grp}`;
+        const existing = catMap.get(key);
+        if (!existing) {
+          catMap.set(key, {
+            key,
+            originalCategory: orig,
+            categoryGroupName: grp,
+            direction,
+            samplePayees: tx.payeeName ? [tx.payeeName] : [],
+            count: 1,
+            totalEur: Math.round(tx.amount * 100) / 100,
+          });
+        } else {
+          existing.count += 1;
+          existing.totalEur = Math.round((existing.totalEur + tx.amount) * 100) / 100;
+          if (
+            tx.payeeName &&
+            existing.samplePayees.length < 4 &&
+            !existing.samplePayees.includes(tx.payeeName)
+          ) {
+            existing.samplePayees.push(tx.payeeName);
+          }
+        }
+      }
+
+      const res = await fetch('/api/import/actual-budget/ai-interpret', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          budgetName: parsed.budgetName,
+          accounts: parsed.accounts,
+          categoryGroups: Array.from(catMap.values()).slice(0, 80),
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        summary?: string;
+        disclaimer?: string;
+        accountMappings?: Array<{
+          id: string;
+          include: boolean;
+          productType: ActualBudgetParseResult['accounts'][number]['suggestedType'];
+        }>;
+        categoryMappings?: Array<{
+          key: string;
+          targetKind: ActualTargetKind;
+          mappedCategory: string;
+        }>;
+        error?: string;
+      };
+
+      if (!res.ok) {
+        throw new Error(data.error || 'AI-interpretatie niet beschikbaar.');
+      }
+
+      const acctMap = new Map((data.accountMappings || []).map((a) => [a.id, a]));
+      const catMapResult = new Map((data.categoryMappings || []).map((c) => [c.key, c]));
+
+      const applyMappings = (list: ActualParsedTransaction[]) =>
+        list.map((tx) => {
+          if (tx.status === 'transfer' || tx.status === 'error') return tx;
+          const direction = tx.rawCents >= 0 ? 'income' : 'expense';
+          const key = `${direction}__${tx.originalCategory || ''}__${tx.categoryGroupName || ''}`;
+          const mapped = catMapResult.get(key);
+          if (!mapped) return tx;
+          return {
+            ...tx,
+            targetKind: mapped.targetKind,
+            mappedCategory: mapped.mappedCategory || tx.mappedCategory,
+            status: 'ready' as const,
+            issueMessage: null,
+          };
+        });
+
+      const updatedAccounts = parsed.accounts.map((acc) => {
+        const m = acctMap.get(acc.id);
+        return m ? { ...acc, suggestedType: m.productType || acc.suggestedType } : acc;
+      });
+      const updatedAgg = applyMappings(parsed.aggregatedTransactions);
+      const updatedRaw = applyMappings(parsed.transactions);
+
+      const nextParsed: ActualBudgetParseResult = {
+        ...parsed,
+        accounts: updatedAccounts,
+        aggregatedTransactions: updatedAgg,
+        transactions: updatedRaw,
+      };
+      setResult(nextParsed);
+      const activeRows = activeGranularity === 'aggregated' ? updatedAgg : updatedRaw;
+      setRows(activeRows);
+      setSelectedAccountIds(
+        new Set(
+          updatedAccounts
+            .filter((a) => {
+              const m = acctMap.get(a.id);
+              return m ? m.include : !a.closed && Math.abs(a.balanceEur) > 0;
+            })
+            .map((a) => a.id),
+        ),
+      );
+      setAiSummary(data.summary || null);
+      setAiDisclaimer(data.disclaimer || null);
+      const hasIssues = activeRows.some((r) => r.status === 'needs_review' || r.status === 'error');
+      setFilter(hasIssues ? 'issues' : 'all');
+    } catch (err) {
+      setAiNote(
+        err instanceof Error
+          ? `Automatische AI-koppeling overgeslagen: ${err.message}`
+          : 'Automatische AI-koppeling overgeslagen.',
+      );
+    } finally {
+      setAiInterpreting(false);
+    }
+  };
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -62,6 +210,8 @@ export function ActualBudgetImportPanel() {
       setResult(parsed);
       setGranularity('aggregated');
       setRows(parsed.aggregatedTransactions);
+      setAiSummary(null);
+      setAiNote(null);
       setSelectedAccountIds(
         new Set(
           parsed.accounts
@@ -335,6 +485,38 @@ export function ActualBudgetImportPanel() {
 
       {result && (
         <div className="space-y-4">
+          {/* AI Import Assistant Banner */}
+          {authMode === 'standalone' && (
+            <div className="p-3.5 rounded-lg bg-indigo-50 border border-indigo-200 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-indigo-950">
+                  <Sparkles className="w-4 h-4 text-indigo-600" />
+                  <span>AI Import-Assistent</span>
+                </div>
+                <button
+                  type="button"
+                  disabled={aiInterpreting}
+                  onClick={() => void runAiInterpretation(result, granularity)}
+                  className="px-2.5 py-1 text-[11px] font-medium text-indigo-700 bg-white border border-indigo-200 rounded-md hover:bg-indigo-100 disabled:opacity-50"
+                >
+                  {aiInterpreting
+                    ? 'AI interpreteert...'
+                    : aiSummary
+                      ? 'Opnieuw interpreteren met AI'
+                      : 'Laat AI interpreteren'}
+                </button>
+              </div>
+              {aiInterpreting && (
+                <p className="text-xs text-indigo-800 animate-pulse">
+                  AI analyseert rekeningen, categoriegroepen en transacties uit Actual Budget...
+                </p>
+              )}
+              {aiSummary && <p className="text-xs text-indigo-950 leading-relaxed">{aiSummary}</p>}
+              {aiNote && <p className="text-[11px] text-amber-800">{aiNote}</p>}
+              {aiDisclaimer && <p className="text-[11px] text-indigo-700/80">{aiDisclaimer}</p>}
+            </div>
+          )}
+
           {/* Summary Bar */}
           <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
             <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
@@ -374,22 +556,20 @@ export function ActualBudgetImportPanel() {
               <button
                 type="button"
                 onClick={() => switchGranularity('aggregated')}
-                className={`px-2.5 py-1 text-xs font-medium rounded-md border ${
-                  granularity === 'aggregated'
+                className={`px-2.5 py-1 text-xs font-medium rounded-md border ${granularity === 'aggregated'
                     ? 'bg-indigo-600 text-white border-indigo-600'
                     : 'bg-white text-indigo-800 border-indigo-200'
-                }`}
+                  }`}
               >
                 Slimme samenvatting ({result.stats.aggregatedRows})
               </button>
               <button
                 type="button"
                 onClick={() => switchGranularity('raw')}
-                className={`px-2.5 py-1 text-xs font-medium rounded-md border ${
-                  granularity === 'raw'
+                className={`px-2.5 py-1 text-xs font-medium rounded-md border ${granularity === 'raw'
                     ? 'bg-indigo-600 text-white border-indigo-600'
                     : 'bg-white text-indigo-800 border-indigo-200'
-                }`}
+                  }`}
               >
                 Losse transacties ({result.stats.totalRows})
               </button>
@@ -412,11 +592,10 @@ export function ActualBudgetImportPanel() {
                   key={tab.id}
                   type="button"
                   onClick={() => setFilter(tab.id)}
-                  className={`px-2.5 py-1.5 text-xs font-medium rounded-lg border ${
-                    filter === tab.id
+                  className={`px-2.5 py-1.5 text-xs font-medium rounded-lg border ${filter === tab.id
                       ? 'bg-slate-900 text-white border-slate-900'
                       : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-                  }`}
+                    }`}
                 >
                   {tab.label}
                 </button>
@@ -622,11 +801,10 @@ export function ActualBudgetImportPanel() {
                   return (
                     <label
                       key={acc.id}
-                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs cursor-pointer ${
-                        checked
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs cursor-pointer ${checked
                           ? 'bg-indigo-50 border-indigo-300 text-indigo-950'
                           : 'bg-slate-50 border-slate-200 text-slate-700'
-                      }`}
+                        }`}
                     >
                       <input
                         type="checkbox"
