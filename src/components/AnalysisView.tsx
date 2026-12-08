@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   Activity,
+  Car,
   Flame,
   Home,
   Lightbulb,
@@ -11,6 +12,7 @@ import {
   Sparkles,
   Target,
   TrendingUp,
+  Users,
   Wallet,
 } from 'lucide-react';
 import {
@@ -35,6 +37,7 @@ import { formatEUR } from '../lib/formatters';
 import {
   LifeEventConfig,
   LifeEventType,
+  PartnerSplitMode,
   runMonteCarloSimulation,
 } from '../lib/monteCarlo';
 import {
@@ -63,6 +66,7 @@ type AnalysisTab = 'montecarlo' | 'fire' | 'inflation' | 'cashflow';
 export function AnalysisView() {
   const {
     savingsProducts,
+    savingsReturns,
     incomeSources,
     incomeEntries,
     expenseDefinitions,
@@ -77,7 +81,6 @@ export function AnalysisView() {
     const activeSavings = savingsProducts.filter((p) => p.active);
     const totalLiquid = activeSavings.reduce((sum, p) => sum + (p.currentBalance || 0), 0);
 
-    // Weighted expected return & volatility based on product types
     let weightedReturn = 0;
     let weightedVol = 0;
     if (totalLiquid > 0) {
@@ -100,27 +103,75 @@ export function AnalysisView() {
       weightedVol = 11.0;
     }
 
-    const monthlyIncome = incomeSources
-      .filter((s) => s.active)
-      .reduce((sum, s) => sum + toMonthlyAmount(s.defaultAmount || 0, s.frequency), 0);
-
-    const monthlyFixedExpense = expenseDefinitions
-      .filter((e) => e.active)
-      .reduce((sum, e) => sum + toMonthlyAmount(e.defaultAmount || 0, e.frequency), 0);
-
-    const totalMortgage = properties.reduce((sum, p) => sum + (p.monthlyMortgage || 0), 0);
-    const totalPropertyValue = properties.reduce((sum, p) => sum + (p.estimatedValue || 0), 0);
-
-    // Average monthly fuel cost from last 12 months
     const cutoff = new Date();
     cutoff.setFullYear(cutoff.getFullYear() - 1);
     const cutoffIso = cutoff.toISOString().slice(0, 10);
+
+    const recurringIncome = incomeSources
+      .filter((s) => s.active)
+      .reduce((sum, s) => sum + toMonthlyAmount(s.defaultAmount || 0, s.frequency), 0);
+
+    // Fallback to last 12 months booked incomes if no recurring sources configured
+    const recentBookedIncome = incomeEntries
+      .filter((e) => e.date >= cutoffIso)
+      .reduce((sum, e) => sum + (e.amount || 0), 0);
+    const bookedIncomeMonths = new Set(
+      incomeEntries.filter((e) => e.date >= cutoffIso).map((e) => e.date.slice(0, 7)),
+    ).size;
+    const avgBookedIncome = bookedIncomeMonths > 0 ? recentBookedIncome / bookedIncomeMonths : 0;
+    const monthlyIncome = recurringIncome > 0 ? recurringIncome : avgBookedIncome;
+
+    const recurringFixedExpense = expenseDefinitions
+      .filter((e) => e.active)
+      .reduce((sum, e) => sum + toMonthlyAmount(e.defaultAmount || 0, e.frequency), 0);
+
+    const recentBookedExpense = expenseEntries
+      .filter((e) => e.date >= cutoffIso)
+      .reduce((sum, e) => sum + (e.amount || 0), 0);
+    const bookedExpenseMonths = new Set(
+      expenseEntries.filter((e) => e.date >= cutoffIso).map((e) => e.date.slice(0, 7)),
+    ).size;
+    const avgBookedExpense =
+      bookedExpenseMonths > 0 ? recentBookedExpense / bookedExpenseMonths : 0;
+    const monthlyFixedExpense =
+      recurringFixedExpense > 0 ? recurringFixedExpense : avgBookedExpense;
+
+    // Car-specific costs: fuel + car-linked expenses (from LubeLogger / Vaste uitgaven)
     const recentFuel = fuelLogs
       .filter((f) => f.date >= cutoffIso)
       .reduce((sum, f) => sum + (f.totalCost || 0), 0);
     const monthlyFuel = recentFuel / 12;
 
-    const totalMonthlyOutflow = monthlyFixedExpense + totalMortgage + monthlyFuel;
+    const recurringCarDefs = expenseDefinitions
+      .filter((e) => e.active && Boolean(e.vehicleId))
+      .reduce((sum, e) => sum + toMonthlyAmount(e.defaultAmount || 0, e.frequency), 0);
+    const recentCarBooked =
+      expenseEntries
+        .filter((e) => e.date >= cutoffIso && Boolean(e.vehicleId))
+        .reduce((sum, e) => sum + (e.amount || 0), 0) / 12;
+    const monthlyCarMaintenanceAndTax =
+      recurringCarDefs > 0 ? recurringCarDefs : recentCarBooked;
+    const totalMonthlyCarCost = monthlyFuel + monthlyCarMaintenanceAndTax;
+
+    // Average monthly transfers ("storting") to savings/investment accounts over last 12 months
+    const recentTransfers = savingsReturns
+      .filter((r) => r.date >= cutoffIso && r.returnType === 'storting' && r.amount > 0)
+      .reduce((sum, r) => sum + r.amount, 0);
+    const transferMonths = new Set(
+      savingsReturns
+        .filter((r) => r.date >= cutoffIso && r.returnType === 'storting' && r.amount > 0)
+        .map((r) => r.date.slice(0, 7)),
+    ).size;
+    const avgMonthlyInvestTransfer =
+      transferMonths > 0 ? Math.round(recentTransfers / transferMonths) : 0;
+
+    const totalMortgage = properties.reduce((sum, p) => sum + (p.monthlyMortgage || 0), 0);
+    const totalPropertyValue = properties.reduce((sum, p) => sum + (p.estimatedValue || 0), 0);
+
+    // Avoid double-counting car defs if already included in recurringFixedExpense
+    const extraCarCostNotInFixed =
+      recurringFixedExpense > 0 ? monthlyFuel : monthlyFuel + recentCarBooked;
+    const totalMonthlyOutflow = monthlyFixedExpense + totalMortgage + extraCarCostNotInFixed;
     const netMonthlyCashflow = Math.round(monthlyIncome - totalMonthlyOutflow);
     const savingsRatePct =
       monthlyIncome > 0 ? Math.round((netMonthlyCashflow / monthlyIncome) * 1000) / 10 : 0;
@@ -133,7 +184,6 @@ export function AnalysisView() {
     const investableForDown = Math.max(0, totalLiquid - emergencyBuffer);
     const maxPriceByCash = investableForDown / 0.25;
     const maxMonthlyMortgageRoom = Math.max(0, monthlyIncome * 0.33 - totalMortgage);
-    // 20-year loan at ~3.5% => ~€5.80/month per €1,000 borrowed
     const maxLoanByIncome = (maxMonthlyMortgageRoom / 5.8) * 1000;
     const maxPriceByIncome = maxLoanByIncome / 0.8;
     const realisticMaxHousePrice = Math.round(Math.min(maxPriceByCash, maxPriceByIncome));
@@ -143,7 +193,9 @@ export function AnalysisView() {
       initialPropertyValue: Math.round(totalPropertyValue),
       monthlyIncome: Math.round(monthlyIncome),
       monthlyOutflow: Math.round(totalMonthlyOutflow),
+      monthlyCarCost: Math.round(totalMonthlyCarCost),
       monthlyContribution: Math.max(0, netMonthlyCashflow),
+      avgMonthlyInvestTransfer,
       expectedReturnPct: Math.round(weightedReturn * 10) / 10,
       volatilityPct: Math.round(weightedVol * 10) / 10,
       emergencyBuffer: Math.round(emergencyBuffer),
@@ -154,15 +206,28 @@ export function AnalysisView() {
       emergencyRunwayMonths,
       fireTarget,
     };
-  }, [savingsProducts, incomeSources, expenseDefinitions, properties, fuelLogs]);
+  }, [
+    savingsProducts,
+    savingsReturns,
+    incomeSources,
+    incomeEntries,
+    expenseDefinitions,
+    expenseEntries,
+    properties,
+    fuelLogs,
+  ]);
 
   const [initialCapital, setInitialCapital] = useState<number>(workspaceRefined.initialCapital);
   const [initialPropertyValue, setInitialPropertyValue] = useState<number>(
     workspaceRefined.initialPropertyValue,
   );
   const [monthlyContribution, setMonthlyContribution] = useState<number>(
-    workspaceRefined.monthlyContribution,
+    workspaceRefined.avgMonthlyInvestTransfer > 0
+      ? workspaceRefined.avgMonthlyInvestTransfer
+      : workspaceRefined.monthlyContribution,
   );
+  const [annualContributionGrowthPct, setAnnualContributionGrowthPct] = useState<number>(2.0);
+  const [annualFeeDragPct, setAnnualFeeDragPct] = useState<number>(0.25);
   const [years, setYears] = useState<number>(15);
   const [expectedReturnPct, setExpectedReturnPct] = useState<number>(
     workspaceRefined.expectedReturnPct,
@@ -174,18 +239,30 @@ export function AnalysisView() {
   const [adjustForInflation, setAdjustForInflation] = useState<boolean>(true);
   const [runSeed, setRunSeed] = useState<number>(0);
 
-  // Life-event scenario (buy/sell house)
+  // Life-event scenario (buy/sell house + partner split)
   const [eventType, setEventType] = useState<LifeEventType>('none');
   const [eventYear, setEventYear] = useState<number>(2);
   const [propertyPrice, setPropertyPrice] = useState<number>(
-    workspaceRefined.realisticMaxHousePrice > 0
+    workspaceRefined.realisticMaxHousePrice > 50000
       ? workspaceRefined.realisticMaxHousePrice
-      : 325000,
+      : 375000,
   );
   const [downPaymentPct, setDownPaymentPct] = useState<number>(20);
   const [closingCostsPct, setClosingCostsPct] = useState<number>(5);
-  const [monthlyCashflowDelta, setMonthlyCashflowDelta] = useState<number>(-1250);
+  const [mortgageRatePct, setMortgageRatePct] = useState<number>(3.4);
+  const [loanTermYears, setLoanTermYears] = useState<number>(20);
+  const [monthlyCashflowDelta, setMonthlyCashflowDelta] = useState<number>(1000);
   const [propertyGrowthPct, setPropertyGrowthPct] = useState<number>(2.2);
+
+  // Partner cost-splitting
+  const [partnerEnabled, setPartnerEnabled] = useState<boolean>(true);
+  const [partnerMode, setPartnerMode] = useState<PartnerSplitMode>('proportional');
+  const [myMonthlyIncome, setMyMonthlyIncome] = useState<number>(
+    workspaceRefined.monthlyIncome || 2800,
+  );
+  const [partnerMonthlyIncome, setPartnerMonthlyIncome] = useState<number>(3800);
+  const [customMyUpfrontPct, setCustomMyUpfrontPct] = useState<number>(50);
+  const [customMyMonthlyPct, setCustomMyMonthlyPct] = useState<number>(42);
 
   const lifeEvent: LifeEventConfig = useMemo(
     () => ({
@@ -194,8 +271,18 @@ export function AnalysisView() {
       propertyPrice,
       downPaymentPct,
       closingCostsPct,
+      mortgageRatePct,
+      loanTermYears,
       monthlyCashflowDelta,
       propertyGrowthPct,
+      partnerSplit: {
+        enabled: partnerEnabled,
+        mode: partnerMode,
+        myMonthlyIncome,
+        partnerMonthlyIncome,
+        customMyUpfrontPct,
+        customMyMonthlyPct,
+      },
     }),
     [
       eventType,
@@ -203,8 +290,16 @@ export function AnalysisView() {
       propertyPrice,
       downPaymentPct,
       closingCostsPct,
+      mortgageRatePct,
+      loanTermYears,
       monthlyCashflowDelta,
       propertyGrowthPct,
+      partnerEnabled,
+      partnerMode,
+      myMonthlyIncome,
+      partnerMonthlyIncome,
+      customMyUpfrontPct,
+      customMyMonthlyPct,
     ],
   );
 
@@ -214,6 +309,8 @@ export function AnalysisView() {
         initialCapital,
         initialPropertyValue,
         monthlyContribution,
+        annualContributionGrowthPct,
+        annualFeeDragPct,
         years,
         expectedReturnPct,
         volatilityPct,
@@ -228,6 +325,8 @@ export function AnalysisView() {
       initialCapital,
       initialPropertyValue,
       monthlyContribution,
+      annualContributionGrowthPct,
+      annualFeeDragPct,
       years,
       expectedReturnPct,
       volatilityPct,
@@ -263,7 +362,7 @@ export function AnalysisView() {
     ],
   );
 
-  const realReturnPct = Math.max(-10, expectedReturnPct - inflationPct);
+  const realReturnPct = Math.max(-10, expectedReturnPct - inflationPct - annualFeeDragPct);
 
   const savingsScenarios = useMemo(
     () =>
@@ -304,25 +403,24 @@ export function AnalysisView() {
   const resetToWorkspace = () => {
     setInitialCapital(workspaceRefined.initialCapital);
     setInitialPropertyValue(workspaceRefined.initialPropertyValue);
-    setMonthlyContribution(workspaceRefined.monthlyContribution);
+    setMonthlyContribution(
+      workspaceRefined.avgMonthlyInvestTransfer > 0
+        ? workspaceRefined.avgMonthlyInvestTransfer
+        : workspaceRefined.monthlyContribution,
+    );
     setExpectedReturnPct(workspaceRefined.expectedReturnPct);
     setVolatilityPct(workspaceRefined.volatilityPct);
+    setMyMonthlyIncome(workspaceRefined.monthlyIncome || 2800);
     setRunSeed((s) => s + 1);
   };
 
   const applyBuyHousePreset = () => {
-    const suggestedPrice =
-      workspaceRefined.realisticMaxHousePrice > 50000
-        ? workspaceRefined.realisticMaxHousePrice
-        : 325000;
-    const estLoan = suggestedPrice * 0.8;
-    const estMonthly = Math.round((estLoan / 1000) * 5.8);
     setEventType('buy_house');
     setEventYear(2);
-    setPropertyPrice(suggestedPrice);
     setDownPaymentPct(20);
     setClosingCostsPct(5);
-    setMonthlyCashflowDelta(-estMonthly);
+    setMortgageRatePct(3.4);
+    setLoanTermYears(20);
   };
 
   const applySellHousePreset = (propId?: string) => {
@@ -338,14 +436,22 @@ export function AnalysisView() {
     }
   };
 
+  // Joint buying capacity with partner (33% combined DTI)
+  const jointMaxMortgageRoom = Math.max(
+    0,
+    (myMonthlyIncome + (partnerEnabled ? partnerMonthlyIncome : 0)) * 0.33 -
+      workspaceRefined.totalMortgage,
+  );
+  const jointMaxPriceByIncome = Math.round(((jointMaxMortgageRoom / 5.5) * 1000) / 0.8);
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900">Groeiprognose & Monte Carlo</h1>
+          <h1 className="text-2xl font-bold text-slate-900">Vermogensanalyse & Prognoses</h1>
           <p className="text-sm text-slate-500 mt-1">
-            Gebruikt uw actuele spaarproducten, vastgoed, inkomsten, vaste uitgaven en brandstofkosten
-            als startpunt voor toekomstsimulaties.
+            Combineert uw spaarproducten, beleggingen, vastgoed, autokosten, inkomsten en
+            stortingen met partner-kostenverdeling.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -371,7 +477,7 @@ export function AnalysisView() {
       <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-3">
         {(
           [
-            { id: 'montecarlo', label: 'Monte Carlo & Vastgoed', icon: Activity },
+            { id: 'montecarlo', label: 'Monte Carlo & Partner-aankoop', icon: Activity },
             { id: 'fire', label: 'FIRE, Spaarquote & Buffer', icon: Flame },
             { id: 'inflation', label: 'Vermogensspreiding & Inflatie', icon: PieChartIcon },
             { id: 'cashflow', label: 'Cashflowtrends (12 mnd)', icon: Wallet },
@@ -399,435 +505,707 @@ export function AnalysisView() {
 
       {activeTab === 'montecarlo' && (
         <>
-
-      {/* Realistic Data-Driven Suggestions */}
-      <div className="bg-indigo-50/60 border border-indigo-200 rounded-xl p-4 space-y-2.5">
-        <div className="flex items-center gap-2 text-xs font-semibold text-indigo-950">
-          <Lightbulb className="w-4 h-4 text-indigo-600" />
-          <span>Realistische inzichten op basis van uw cijfers</span>
-        </div>
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs text-indigo-950">
-          <div className="bg-white/80 rounded-lg p-3 border border-indigo-100">
-            <div className="font-semibold">Maandelijkse spaarcapaciteit</div>
-            <div className="mt-1 text-slate-600">
-              Inkomsten {formatEUR(workspaceRefined.monthlyIncome, 0)} − uitgaven{' '}
-              {formatEUR(workspaceRefined.monthlyOutflow, 0)} ={' '}
-              <strong className="text-slate-900">
-                {formatEUR(workspaceRefined.monthlyContribution, 0)}/mnd
-              </strong>
+          {/* Data-Driven Insights Bar */}
+          <div className="bg-indigo-50/60 border border-indigo-200 rounded-xl p-4 space-y-2.5">
+            <div className="flex items-center gap-2 text-xs font-semibold text-indigo-950">
+              <Lightbulb className="w-4 h-4 text-indigo-600" />
+              <span>Automatische kalibratie uit uw app-gegevens</span>
             </div>
-          </div>
-          <div className="bg-white/80 rounded-lg p-3 border border-indigo-100">
-            <div className="font-semibold">Realistisch aankoopbudget woning</div>
-            <div className="mt-1 text-slate-600">
-              Met 6 mnd buffer ({formatEUR(workspaceRefined.emergencyBuffer, 0)}), 25% eigen inbreng
-              + kosten en max. 33% woonquote:{' '}
-              <strong className="text-slate-900">
-                {formatEUR(workspaceRefined.realisticMaxHousePrice, 0)}
-              </strong>
-            </div>
-          </div>
-          <div className="bg-white/80 rounded-lg p-3 border border-indigo-100">
-            <div className="font-semibold">Portefeuillemix & risico</div>
-            <div className="mt-1 text-slate-600">
-              Gewogen verwacht rendement{' '}
-              <strong className="text-slate-900">{workspaceRefined.expectedReturnPct}%</strong> met{' '}
-              <strong className="text-slate-900">{workspaceRefined.volatilityPct}%</strong>{' '}
-              volatiliteit op {formatEUR(workspaceRefined.initialCapital, 0)} liquide vermogen.
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* KPI Summary Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-white rounded-xl border border-slate-200 p-4">
-          <div className="flex items-center justify-between text-xs font-medium text-slate-500">
-            <span>Mediaan (P50) over {years} jaar</span>
-            <TrendingUp className="w-4 h-4 text-emerald-600" />
-          </div>
-          <p className="text-xl font-bold text-slate-900 mt-1">{formatEUR(result.finalP50, 0)}</p>
-          <p className="text-xs text-slate-500 mt-1">
-            + Vastgoed: {formatEUR(result.finalPropertyEquity, 0)}
-          </p>
-        </div>
-
-        <div className="bg-white rounded-xl border border-slate-200 p-4">
-          <div className="flex items-center justify-between text-xs font-medium text-slate-500">
-            <span>Pessimistisch (P10)</span>
-            <ShieldAlert className="w-4 h-4 text-amber-600" />
-          </div>
-          <p className="text-xl font-bold text-slate-900 mt-1">{formatEUR(result.finalP10, 0)}</p>
-          <p className="text-xs text-slate-500 mt-1">
-            {result.shortfallEvents > 0
-              ? `Let op: ${result.shortfallEvents} runs met liquiditeitstekort`
-              : '90% kans op minstens dit liquide bedrag'}
-          </p>
-        </div>
-
-        <div className="bg-white rounded-xl border border-slate-200 p-4">
-          <div className="flex items-center justify-between text-xs font-medium text-slate-500">
-            <span>Optimistisch (P90)</span>
-            <Sparkles className="w-4 h-4 text-indigo-600" />
-          </div>
-          <p className="text-xl font-bold text-slate-900 mt-1">{formatEUR(result.finalP90, 0)}</p>
-          <p className="text-xs text-slate-500 mt-1">10% kans op dit bedrag of meer</p>
-        </div>
-
-        <div className="bg-white rounded-xl border border-slate-200 p-4">
-          <div className="flex items-center justify-between text-xs font-medium text-slate-500">
-            <span>Kans op doelbedrag</span>
-            <Target className="w-4 h-4 text-slate-700" />
-          </div>
-          <p className="text-xl font-bold text-slate-900 mt-1">{result.targetProbabilityPct}%</p>
-          <p className="text-xs text-slate-500 mt-1">
-            Doel: {formatEUR(targetAmount, 0)} ({simulations} runs)
-          </p>
-        </div>
-      </div>
-
-      {/* Parameters + Chart */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-4">
-          <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
-            <Activity className="w-4 h-4 text-slate-600" />
-            <span>Simulatieparameters</span>
-          </div>
-
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-medium text-slate-600 mb-1">
-                Liquide startkapitaal (€)
-              </label>
-              <NumericInput
-                min={0}
-                step={500}
-                value={initialCapital}
-                onValueChange={setInitialCapital}
-                className="w-full px-2.5 py-1.5 text-sm border border-slate-300 rounded-lg"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-600 mb-1">
-                Maandelijkse inleg (€)
-              </label>
-              <NumericInput
-                step={50}
-                value={monthlyContribution}
-                onValueChange={setMonthlyContribution}
-                className="w-full px-2.5 py-1.5 text-sm border border-slate-300 rounded-lg"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-600 mb-1">
-                Looptijd (jaar)
-              </label>
-              <NumericInput
-                min={1}
-                max={50}
-                value={years}
-                onValueChange={(v) => setYears(Math.max(1, Math.min(50, v)))}
-                className="w-full px-2.5 py-1.5 text-sm border border-slate-300 rounded-lg"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-600 mb-1">
-                Doelbedrag (€)
-              </label>
-              <NumericInput
-                min={0}
-                step={5000}
-                value={targetAmount}
-                onValueChange={setTargetAmount}
-                className="w-full px-2.5 py-1.5 text-sm border border-slate-300 rounded-lg"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-600 mb-1">
-                Rendement (%/jr)
-              </label>
-              <NumericInput
-                step={0.5}
-                value={expectedReturnPct}
-                onValueChange={setExpectedReturnPct}
-                className="w-full px-2.5 py-1.5 text-sm border border-slate-300 rounded-lg"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-600 mb-1">
-                Volatiliteit (%/jr)
-              </label>
-              <NumericInput
-                min={0}
-                step={0.5}
-                value={volatilityPct}
-                onValueChange={setVolatilityPct}
-                className="w-full px-2.5 py-1.5 text-sm border border-slate-300 rounded-lg"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-600 mb-1">
-                Inflatie (%/jr)
-              </label>
-              <NumericInput
-                step={0.1}
-                value={inflationPct}
-                onValueChange={setInflationPct}
-                className="w-full px-2.5 py-1.5 text-sm border border-slate-300 rounded-lg"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-600 mb-1">
-                Simulaties
-              </label>
-              <select
-                value={simulations}
-                onChange={(e) => setSimulations(Number(e.target.value))}
-                className="w-full px-2.5 py-1.5 text-sm border border-slate-300 rounded-lg bg-white"
-              >
-                <option value={500}>500</option>
-                <option value={1000}>1.000</option>
-                <option value={2500}>2.500</option>
-              </select>
-            </div>
-          </div>
-
-          <label className="flex items-center gap-2 pt-2 border-t border-slate-100 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={adjustForInflation}
-              onChange={(e) => setAdjustForInflation(e.target.checked)}
-              className="rounded border-slate-300 text-slate-900"
-            />
-            <span className="text-xs text-slate-700">
-              Corrigeer voor inflatie (koopkracht van vandaag)
-            </span>
-          </label>
-
-          {/* Life-Event Scenario */}
-          <div className="pt-3 border-t border-slate-200 space-y-3">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900">
-                <Home className="w-4 h-4 text-slate-600" />
-                <span>Wat-als scenario (vastgoed)</span>
+            <div className="grid grid-cols-1 md:grid-cols-4 gap-3 text-xs text-indigo-950">
+              <div className="bg-white/80 rounded-lg p-3 border border-indigo-100">
+                <div className="font-semibold">Netto spaarcapaciteit</div>
+                <div className="mt-1 text-slate-600">
+                  {formatEUR(workspaceRefined.monthlyIncome, 0)} −{' '}
+                  {formatEUR(workspaceRefined.monthlyOutflow, 0)} ={' '}
+                  <strong className="text-slate-900">
+                    {formatEUR(workspaceRefined.monthlyContribution, 0)}/mnd
+                  </strong>
+                </div>
+              </div>
+              <div className="bg-white/80 rounded-lg p-3 border border-indigo-100">
+                <div className="font-semibold flex items-center gap-1">
+                  <Car className="w-3.5 h-3.5 text-purple-600" />
+                  Autokosten meegenomen
+                </div>
+                <div className="mt-1 text-slate-600">
+                  Gemiddeld{' '}
+                  <strong className="text-slate-900">
+                    {formatEUR(workspaceRefined.monthlyCarCost, 0)}/mnd
+                  </strong>{' '}
+                  (brandstof + taks/onderhoud)
+                </div>
+              </div>
+              <div className="bg-white/80 rounded-lg p-3 border border-indigo-100">
+                <div className="font-semibold">Gem. beleggingsstortingen</div>
+                <div className="mt-1 text-slate-600">
+                  <strong className="text-slate-900">
+                    {formatEUR(workspaceRefined.avgMonthlyInvestTransfer, 0)}/mnd
+                  </strong>{' '}
+                  {workspaceRefined.avgMonthlyInvestTransfer > 0 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setMonthlyContribution(workspaceRefined.avgMonthlyInvestTransfer)
+                      }
+                      className="ml-1 text-indigo-700 underline"
+                    >
+                      gebruik
+                    </button>
+                  )}
+                </div>
+              </div>
+              <div className="bg-white/80 rounded-lg p-3 border border-indigo-100">
+                <div className="font-semibold">Gezamenlijke leencapaciteit</div>
+                <div className="mt-1 text-slate-600">
+                  Solo: {formatEUR(workspaceRefined.realisticMaxHousePrice, 0)} • Met partner:{' '}
+                  <strong className="text-slate-900">
+                    {formatEUR(jointMaxPriceByIncome, 0)}
+                  </strong>
+                </div>
               </div>
             </div>
+          </div>
 
-            <div className="flex flex-wrap gap-1.5">
-              <button
-                type="button"
-                onClick={() => setEventType('none')}
-                className={`px-2.5 py-1 text-xs rounded-md border ${
-                  eventType === 'none'
-                    ? 'bg-slate-900 text-white border-slate-900'
-                    : 'bg-white text-slate-700 border-slate-200'
-                }`}
-              >
-                Geen
-              </button>
-              <button
-                type="button"
-                onClick={applyBuyHousePreset}
-                className={`px-2.5 py-1 text-xs rounded-md border ${
-                  eventType === 'buy_house'
-                    ? 'bg-slate-900 text-white border-slate-900'
-                    : 'bg-white text-slate-700 border-slate-200'
-                }`}
-              >
-                Huis kopen
-              </button>
-              <button
-                type="button"
-                onClick={() => applySellHousePreset()}
-                className={`px-2.5 py-1 text-xs rounded-md border ${
-                  eventType === 'sell_house'
-                    ? 'bg-slate-900 text-white border-slate-900'
-                    : 'bg-white text-slate-700 border-slate-200'
-                }`}
-              >
-                Huis verkopen
-              </button>
+          {/* KPI Summary Cards */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="bg-white rounded-xl border border-slate-200 p-4">
+              <div className="flex items-center justify-between text-xs font-medium text-slate-500">
+                <span>Liquide mediaan (P50)</span>
+                <TrendingUp className="w-4 h-4 text-emerald-600" />
+              </div>
+              <p className="text-xl font-bold text-slate-900 mt-1">
+                {formatEUR(result.finalP50, 0)}
+              </p>
+              <p className="text-xs text-slate-500 mt-1">
+                Totaal incl. vastgoed:{' '}
+                <strong className="text-slate-800">
+                  {formatEUR(result.finalTotalNetWorthP50, 0)}
+                </strong>
+              </p>
             </div>
 
-            {eventType !== 'none' && (
-              <div className="grid grid-cols-2 gap-2.5 pt-1">
-                {eventType === 'sell_house' && properties.length > 0 && (
-                  <div className="col-span-2">
-                    <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                      Kies pand om te verkopen
-                    </label>
-                    <select
-                      onChange={(e) => applySellHousePreset(e.target.value)}
-                      className="w-full px-2 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
-                    >
-                      {properties.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {p.name} ({formatEUR(p.estimatedValue, 0)})
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                )}
+            <div className="bg-white rounded-xl border border-slate-200 p-4">
+              <div className="flex items-center justify-between text-xs font-medium text-slate-500">
+                <span>Pessimistisch (P10)</span>
+                <ShieldAlert className="w-4 h-4 text-amber-600" />
+              </div>
+              <p className="text-xl font-bold text-slate-900 mt-1">
+                {formatEUR(result.finalP10, 0)}
+              </p>
+              <p className="text-xs text-slate-500 mt-1">
+                {result.shortfallEvents > 0
+                  ? `Let op: ${result.shortfallEvents} runs met liquiditeitstekort`
+                  : '90% kans op minstens dit liquide bedrag'}
+              </p>
+            </div>
 
+            <div className="bg-white rounded-xl border border-slate-200 p-4">
+              <div className="flex items-center justify-between text-xs font-medium text-slate-500">
+                <span>Optimistisch (P90)</span>
+                <Sparkles className="w-4 h-4 text-indigo-600" />
+              </div>
+              <p className="text-xl font-bold text-slate-900 mt-1">
+                {formatEUR(result.finalP90, 0)}
+              </p>
+              <p className="text-xs text-slate-500 mt-1">10% kans op dit bedrag of meer</p>
+            </div>
+
+            <div className="bg-white rounded-xl border border-slate-200 p-4">
+              <div className="flex items-center justify-between text-xs font-medium text-slate-500">
+                <span>Kans op doelbedrag</span>
+                <Target className="w-4 h-4 text-slate-700" />
+              </div>
+              <p className="text-xl font-bold text-slate-900 mt-1">
+                {result.targetProbabilityPct}%
+              </p>
+              <p className="text-xs text-slate-500 mt-1">
+                Doel: {formatEUR(targetAmount, 0)} ({simulations} runs)
+              </p>
+            </div>
+          </div>
+
+          {/* Parameters + Chart */}
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-4">
+              <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+                <Activity className="w-4 h-4 text-slate-600" />
+                <span>Simulatieparameters</span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                    In jaar
+                  <label className="block text-xs font-medium text-slate-600 mb-1">
+                    Liquide startkapitaal (€)
                   </label>
                   <NumericInput
-                    min={1}
-                    max={years}
-                    value={eventYear}
-                    onValueChange={(v) => setEventYear(Math.max(1, v))}
-                    className="w-full px-2 py-1 text-xs border border-slate-300 rounded-lg"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                    {eventType === 'buy_house' ? 'Aankoopprijs (€)' : 'Netto verkoopopbrengst (€)'}
-                  </label>
-                  <NumericInput
-                    step={5000}
                     min={0}
-                    value={propertyPrice}
-                    onValueChange={setPropertyPrice}
-                    className="w-full px-2 py-1 text-xs border border-slate-300 rounded-lg"
+                    step={500}
+                    value={initialCapital}
+                    onValueChange={setInitialCapital}
+                    className="w-full px-2.5 py-1.5 text-sm border border-slate-300 rounded-lg"
                   />
                 </div>
-
-                {eventType === 'buy_house' && (
-                  <>
-                    <div>
-                      <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                        Eigen inbreng (%)
-                      </label>
-                      <NumericInput
-                        min={0}
-                        max={100}
-                        value={downPaymentPct}
-                        onValueChange={setDownPaymentPct}
-                        className="w-full px-2 py-1 text-xs border border-slate-300 rounded-lg"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                        Notaris & reg. (%)
-                      </label>
-                      <NumericInput
-                        min={0}
-                        max={25}
-                        value={closingCostsPct}
-                        onValueChange={setClosingCostsPct}
-                        className="w-full px-2 py-1 text-xs border border-slate-300 rounded-lg"
-                      />
-                    </div>
-                  </>
-                )}
-
                 <div>
-                  <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                    Cashflow-impact (€/mnd)
+                  <label className="block text-xs font-medium text-slate-600 mb-1">
+                    Maandelijkse inleg (€)
                   </label>
                   <NumericInput
                     step={50}
-                    value={monthlyCashflowDelta}
-                    onValueChange={setMonthlyCashflowDelta}
-                    className="w-full px-2 py-1 text-xs border border-slate-300 rounded-lg"
+                    value={monthlyContribution}
+                    onValueChange={setMonthlyContribution}
+                    className="w-full px-2.5 py-1.5 text-sm border border-slate-300 rounded-lg"
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                    Vastgoedgroei (%/jr)
+                  <label className="block text-xs font-medium text-slate-600 mb-1">
+                    Inleggroei / index (%/jr)
                   </label>
                   <NumericInput
                     step={0.5}
-                    value={propertyGrowthPct}
-                    onValueChange={setPropertyGrowthPct}
-                    className="w-full px-2 py-1 text-xs border border-slate-300 rounded-lg"
+                    value={annualContributionGrowthPct}
+                    onValueChange={setAnnualContributionGrowthPct}
+                    className="w-full px-2.5 py-1.5 text-sm border border-slate-300 rounded-lg"
                   />
                 </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 mb-1">
+                    Looptijd (jaar)
+                  </label>
+                  <NumericInput
+                    min={1}
+                    max={50}
+                    value={years}
+                    onValueChange={(v) => setYears(Math.max(1, Math.min(50, v)))}
+                    className="w-full px-2.5 py-1.5 text-sm border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 mb-1">
+                    Rendement (%/jr)
+                  </label>
+                  <NumericInput
+                    step={0.5}
+                    value={expectedReturnPct}
+                    onValueChange={setExpectedReturnPct}
+                    className="w-full px-2.5 py-1.5 text-sm border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 mb-1">
+                    Volatiliteit (%/jr)
+                  </label>
+                  <NumericInput
+                    min={0}
+                    step={0.5}
+                    value={volatilityPct}
+                    onValueChange={setVolatilityPct}
+                    className="w-full px-2.5 py-1.5 text-sm border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 mb-1">
+                    Inflatie (%/jr)
+                  </label>
+                  <NumericInput
+                    step={0.1}
+                    value={inflationPct}
+                    onValueChange={setInflationPct}
+                    className="w-full px-2.5 py-1.5 text-sm border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 mb-1">
+                    Kosten/taks TER (%/jr)
+                  </label>
+                  <NumericInput
+                    min={0}
+                    step={0.05}
+                    value={annualFeeDragPct}
+                    onValueChange={setAnnualFeeDragPct}
+                    className="w-full px-2.5 py-1.5 text-sm border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 mb-1">
+                    Doelbedrag (€)
+                  </label>
+                  <NumericInput
+                    min={0}
+                    step={5000}
+                    value={targetAmount}
+                    onValueChange={setTargetAmount}
+                    className="w-full px-2.5 py-1.5 text-sm border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 mb-1">
+                    Simulaties
+                  </label>
+                  <select
+                    value={simulations}
+                    onChange={(e) => setSimulations(Number(e.target.value))}
+                    className="w-full px-2.5 py-1.5 text-sm border border-slate-300 rounded-lg bg-white"
+                  >
+                    <option value={500}>500</option>
+                    <option value={1000}>1.000</option>
+                    <option value={2500}>2.500</option>
+                  </select>
+                </div>
               </div>
-            )}
-          </div>
-        </div>
 
-        <div className="lg:col-span-2 bg-white rounded-xl border border-slate-200 p-5">
-          <div className="flex items-center justify-between mb-4">
-            <h2 className="text-sm font-semibold text-slate-900">
-              Vermogensprojectie (P10 – P90 bandbreedte)
-            </h2>
-            <span className="text-xs text-slate-500">
-              {adjustForInflation ? 'Reële waarde (vandaag)' : 'Nominale waarde'}
-            </span>
-          </div>
+              <label className="flex items-center gap-2 pt-2 border-t border-slate-100 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={adjustForInflation}
+                  onChange={(e) => setAdjustForInflation(e.target.checked)}
+                  className="rounded border-slate-300 text-slate-900"
+                />
+                <span className="text-xs text-slate-700">
+                  Corrigeer voor inflatie (koopkracht van vandaag)
+                </span>
+              </label>
 
-          <div className="h-80 w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <ComposedChart data={result.series} margin={{ top: 10, right: 12, left: 8, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                <XAxis dataKey="label" tick={{ fontSize: 11, fill: '#64748b' }} />
-                <YAxis
-                  tick={{ fontSize: 11, fill: '#64748b' }}
-                  tickFormatter={(v) => `€${Math.round(Number(v) / 1000)}k`}
-                />
-                <Tooltip
-                  formatter={(value: number, name: string) => [formatEUR(value, 0), name]}
-                  labelFormatter={(label) => `Jaar: ${label}`}
-                />
-                <Area
-                  type="monotone"
-                  dataKey="p90"
-                  name="Optimistisch (P90)"
-                  stroke="none"
-                  fill="#6366f1"
-                  fillOpacity={0.12}
-                />
-                <Area
-                  type="monotone"
-                  dataKey="p75"
-                  name="Bovenkant (P75)"
-                  stroke="none"
-                  fill="#6366f1"
-                  fillOpacity={0.16}
-                />
-                <Area
-                  type="monotone"
-                  dataKey="p25"
-                  name="Onderkant (P25)"
-                  stroke="none"
-                  fill="#ffffff"
-                  fillOpacity={0.75}
-                />
-                <Line
-                  type="monotone"
-                  dataKey="p50"
-                  name="Mediaan liquide (P50)"
-                  stroke="#0f172a"
-                  strokeWidth={2.5}
-                  dot={false}
-                />
-                <Line
-                  type="monotone"
-                  dataKey="p10"
-                  name="Pessimistisch (P10)"
-                  stroke="#d97706"
-                  strokeWidth={1.5}
-                  strokeDasharray="4 4"
-                  dot={false}
-                />
-                <Line
-                  type="monotone"
-                  dataKey="contributed"
-                  name="Totale inleg"
-                  stroke="#10b981"
-                  strokeWidth={1.5}
-                  strokeDasharray="2 2"
-                  dot={false}
-                />
-              </ComposedChart>
-            </ResponsiveContainer>
+              {/* Life-Event Scenario + Partner Split */}
+              <div className="pt-3 border-t border-slate-200 space-y-3">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900">
+                  <Home className="w-4 h-4 text-slate-600" />
+                  <span>Grote aankoop / vastgoedscenario</span>
+                </div>
+
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setEventType('none')}
+                    className={`px-2.5 py-1 text-xs rounded-md border ${
+                      eventType === 'none'
+                        ? 'bg-slate-900 text-white border-slate-900'
+                        : 'bg-white text-slate-700 border-slate-200'
+                    }`}
+                  >
+                    Geen
+                  </button>
+                  <button
+                    type="button"
+                    onClick={applyBuyHousePreset}
+                    className={`px-2.5 py-1 text-xs rounded-md border ${
+                      eventType === 'buy_house'
+                        ? 'bg-slate-900 text-white border-slate-900'
+                        : 'bg-white text-slate-700 border-slate-200'
+                    }`}
+                  >
+                    Huis kopen
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => applySellHousePreset()}
+                    className={`px-2.5 py-1 text-xs rounded-md border ${
+                      eventType === 'sell_house'
+                        ? 'bg-slate-900 text-white border-slate-900'
+                        : 'bg-white text-slate-700 border-slate-200'
+                    }`}
+                  >
+                    Huis verkopen
+                  </button>
+                </div>
+
+                {eventType !== 'none' && (
+                  <div className="space-y-3 pt-1">
+                    <div className="grid grid-cols-2 gap-2.5">
+                      {eventType === 'sell_house' && properties.length > 0 && (
+                        <div className="col-span-2">
+                          <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                            Kies pand om te verkopen
+                          </label>
+                          <select
+                            onChange={(e) => applySellHousePreset(e.target.value)}
+                            className="w-full px-2 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
+                          >
+                            {properties.map((p) => (
+                              <option key={p.id} value={p.id}>
+                                {p.name} ({formatEUR(p.estimatedValue, 0)})
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
+
+                      <div>
+                        <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                          In jaar
+                        </label>
+                        <NumericInput
+                          min={1}
+                          max={years}
+                          value={eventYear}
+                          onValueChange={(v) => setEventYear(Math.max(1, v))}
+                          className="w-full px-2 py-1 text-xs border border-slate-300 rounded-lg"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                          {eventType === 'buy_house'
+                            ? 'Aankoopprijs (€)'
+                            : 'Netto verkoopopbrengst (€)'}
+                        </label>
+                        <NumericInput
+                          step={5000}
+                          min={0}
+                          value={propertyPrice}
+                          onValueChange={setPropertyPrice}
+                          className="w-full px-2 py-1 text-xs border border-slate-300 rounded-lg"
+                        />
+                      </div>
+
+                      {eventType === 'buy_house' ? (
+                        <>
+                          <div>
+                            <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                              Eigen inbreng (%)
+                            </label>
+                            <NumericInput
+                              min={0}
+                              max={100}
+                              value={downPaymentPct}
+                              onValueChange={setDownPaymentPct}
+                              className="w-full px-2 py-1 text-xs border border-slate-300 rounded-lg"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                              Notaris &amp; reg. (%)
+                            </label>
+                            <NumericInput
+                              min={0}
+                              max={25}
+                              value={closingCostsPct}
+                              onValueChange={setClosingCostsPct}
+                              className="w-full px-2 py-1 text-xs border border-slate-300 rounded-lg"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                              Hypotheekrente (%/jr)
+                            </label>
+                            <NumericInput
+                              min={0}
+                              step={0.1}
+                              value={mortgageRatePct}
+                              onValueChange={setMortgageRatePct}
+                              className="w-full px-2 py-1 text-xs border border-slate-300 rounded-lg"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                              Looptijd lening (jr)
+                            </label>
+                            <NumericInput
+                              min={5}
+                              max={30}
+                              value={loanTermYears}
+                              onValueChange={(v) => setLoanTermYears(Math.max(5, Math.min(30, v)))}
+                              className="w-full px-2 py-1 text-xs border border-slate-300 rounded-lg"
+                            />
+                          </div>
+                        </>
+                      ) : (
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                            Cashflow-impact (€/mnd)
+                          </label>
+                          <NumericInput
+                            step={50}
+                            value={monthlyCashflowDelta}
+                            onValueChange={setMonthlyCashflowDelta}
+                            className="w-full px-2 py-1 text-xs border border-slate-300 rounded-lg"
+                          />
+                        </div>
+                      )}
+
+                      <div>
+                        <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                          Vastgoedgroei (%/jr)
+                        </label>
+                        <NumericInput
+                          step={0.5}
+                          value={propertyGrowthPct}
+                          onValueChange={setPropertyGrowthPct}
+                          className="w-full px-2 py-1 text-xs border border-slate-300 rounded-lg"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Partner Cost Splitting */}
+                    {eventType === 'buy_house' && (
+                      <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-2.5">
+                        <label className="flex items-center gap-2 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={partnerEnabled}
+                            onChange={(e) => setPartnerEnabled(e.target.checked)}
+                            className="rounded border-slate-300"
+                          />
+                          <Users className="w-3.5 h-3.5 text-indigo-600" />
+                          <span className="text-xs font-semibold text-slate-900">
+                            Kosten delen met partner
+                          </span>
+                        </label>
+
+                        {partnerEnabled && (
+                          <div className="space-y-2.5">
+                            <div>
+                              <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                                Verdeelsleutel
+                              </label>
+                              <select
+                                value={partnerMode}
+                                onChange={(e) =>
+                                  setPartnerMode(e.target.value as PartnerSplitMode)
+                                }
+                                className="w-full px-2 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
+                              >
+                                <option value="proportional">
+                                  Naar rato van inkomen (aanbevolen)
+                                </option>
+                                <option value="50_50">50% / 50% gelijk verdeeld</option>
+                                <option value="custom">
+                                  Aangepast % (inbreng vs. maandlast)
+                                </option>
+                              </select>
+                            </div>
+
+                            {partnerMode === 'proportional' && (
+                              <div className="grid grid-cols-2 gap-2">
+                                <div>
+                                  <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                                    Jouw nettoloon (€/mnd)
+                                  </label>
+                                  <NumericInput
+                                    min={0}
+                                    step={100}
+                                    value={myMonthlyIncome}
+                                    onValueChange={setMyMonthlyIncome}
+                                    className="w-full px-2 py-1 text-xs border border-slate-300 rounded-lg bg-white"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                                    Loon partner (€/mnd)
+                                  </label>
+                                  <NumericInput
+                                    min={0}
+                                    step={100}
+                                    value={partnerMonthlyIncome}
+                                    onValueChange={setPartnerMonthlyIncome}
+                                    className="w-full px-2 py-1 text-xs border border-slate-300 rounded-lg bg-white"
+                                  />
+                                </div>
+                              </div>
+                            )}
+
+                            {partnerMode === 'custom' && (
+                              <div className="grid grid-cols-2 gap-2">
+                                <div>
+                                  <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                                    Jouw % inbreng
+                                  </label>
+                                  <NumericInput
+                                    min={0}
+                                    max={100}
+                                    value={customMyUpfrontPct}
+                                    onValueChange={setCustomMyUpfrontPct}
+                                    className="w-full px-2 py-1 text-xs border border-slate-300 rounded-lg bg-white"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                                    Jouw % lening/mnd
+                                  </label>
+                                  <NumericInput
+                                    min={0}
+                                    max={100}
+                                    value={customMyMonthlyPct}
+                                    onValueChange={setCustomMyMonthlyPct}
+                                    className="w-full px-2 py-1 text-xs border border-slate-300 rounded-lg bg-white"
+                                  />
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="lg:col-span-2 space-y-6">
+              <div className="bg-white rounded-xl border border-slate-200 p-5">
+                <div className="flex items-center justify-between mb-4">
+                  <h2 className="text-sm font-semibold text-slate-900">
+                    Vermogensprojectie (P10 – P90 bandbreedte)
+                  </h2>
+                  <span className="text-xs text-slate-500">
+                    {adjustForInflation ? 'Reële waarde (vandaag)' : 'Nominale waarde'}
+                  </span>
+                </div>
+
+                <div className="h-80 w-full">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <ComposedChart
+                      data={result.series}
+                      margin={{ top: 10, right: 12, left: 8, bottom: 0 }}
+                    >
+                      <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                      <XAxis dataKey="label" tick={{ fontSize: 11, fill: '#64748b' }} />
+                      <YAxis
+                        tick={{ fontSize: 11, fill: '#64748b' }}
+                        tickFormatter={(v) => `€${Math.round(Number(v) / 1000)}k`}
+                      />
+                      <Tooltip
+                        formatter={(value: number, name: string) => [formatEUR(value, 0), name]}
+                        labelFormatter={(label) => `Jaar: ${label}`}
+                      />
+                      <Legend wrapperStyle={{ fontSize: '11px' }} />
+                      <Area
+                        type="monotone"
+                        dataKey="p90"
+                        name="Optimistisch (P90)"
+                        stroke="none"
+                        fill="#6366f1"
+                        fillOpacity={0.12}
+                      />
+                      <Area
+                        type="monotone"
+                        dataKey="p75"
+                        name="Bovenkant (P75)"
+                        stroke="none"
+                        fill="#6366f1"
+                        fillOpacity={0.16}
+                      />
+                      <Area
+                        type="monotone"
+                        dataKey="p25"
+                        name="Onderkant (P25)"
+                        stroke="none"
+                        fill="#ffffff"
+                        fillOpacity={0.75}
+                      />
+                      <Line
+                        type="monotone"
+                        dataKey="totalNetWorthP50"
+                        name="Totaal vermogen incl. vastgoed (P50)"
+                        stroke="#4f46e5"
+                        strokeWidth={2}
+                        dot={false}
+                      />
+                      <Line
+                        type="monotone"
+                        dataKey="p50"
+                        name="Mediaan liquide (P50)"
+                        stroke="#0f172a"
+                        strokeWidth={2.5}
+                        dot={false}
+                      />
+                      <Line
+                        type="monotone"
+                        dataKey="p10"
+                        name="Pessimistisch (P10)"
+                        stroke="#d97706"
+                        strokeWidth={1.5}
+                        strokeDasharray="4 4"
+                        dot={false}
+                      />
+                      <Line
+                        type="monotone"
+                        dataKey="contributed"
+                        name="Totale inleg"
+                        stroke="#10b981"
+                        strokeWidth={1.5}
+                        strokeDasharray="2 2"
+                        dot={false}
+                      />
+                    </ComposedChart>
+                  </ResponsiveContainer>
+                </div>
+              </div>
+
+              {/* Partner Cost-Split Visual Breakdown */}
+              {result.houseSplit && (
+                <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Users className="w-4 h-4 text-indigo-600" />
+                      <h3 className="text-sm font-semibold text-slate-900">
+                        Verdeling huisaankoop ({formatEUR(propertyPrice, 0)})
+                      </h3>
+                    </div>
+                    <span className="text-xs font-medium px-2.5 py-1 rounded-full bg-indigo-50 text-indigo-800 border border-indigo-200">
+                      Jouw eigendomsaandeel: {result.houseSplit.myEffectiveOwnershipPct}%
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+                    <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 space-y-2">
+                      <div className="flex justify-between font-semibold text-slate-900">
+                        <span>Eigen inbreng + kosten</span>
+                        <span>{formatEUR(result.houseSplit.totalUpfront, 0)}</span>
+                      </div>
+                      <div className="w-full h-3 rounded-full bg-slate-200 overflow-hidden flex">
+                        <div
+                          className="bg-indigo-600 h-full"
+                          style={{ width: `${result.houseSplit.myUpfrontPct}%` }}
+                        />
+                        <div
+                          className="bg-emerald-500 h-full"
+                          style={{ width: `${100 - result.houseSplit.myUpfrontPct}%` }}
+                        />
+                      </div>
+                      <div className="flex justify-between text-[11px] text-slate-600">
+                        <span>
+                          Jij ({result.houseSplit.myUpfrontPct}%):{' '}
+                          <strong>{formatEUR(result.houseSplit.myUpfront, 0)}</strong>
+                        </span>
+                        <span>
+                          Partner:{' '}
+                          <strong>{formatEUR(result.houseSplit.partnerUpfront, 0)}</strong>
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 space-y-2">
+                      <div className="flex justify-between font-semibold text-slate-900">
+                        <span>Maandelijkse hypotheek ({loanTermYears} jr @ {mortgageRatePct}%)</span>
+                        <span>{formatEUR(result.houseSplit.totalMonthlyMortgage, 0)}/mnd</span>
+                      </div>
+                      <div className="w-full h-3 rounded-full bg-slate-200 overflow-hidden flex">
+                        <div
+                          className="bg-indigo-600 h-full"
+                          style={{ width: `${result.houseSplit.myMonthlyPct}%` }}
+                        />
+                        <div
+                          className="bg-emerald-500 h-full"
+                          style={{ width: `${100 - result.houseSplit.myMonthlyPct}%` }}
+                        />
+                      </div>
+                      <div className="flex justify-between text-[11px] text-slate-600">
+                        <span>
+                          Jij ({result.houseSplit.myMonthlyPct}%):{' '}
+                          <strong>{formatEUR(result.houseSplit.myMonthlyMortgage, 0)}/mnd</strong>
+                        </span>
+                        <span>
+                          Partner:{' '}
+                          <strong>
+                            {formatEUR(result.houseSplit.partnerMonthlyMortgage, 0)}/mnd
+                          </strong>
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
-        </div>
-      </div>
         </>
       )}
 
@@ -908,10 +1286,7 @@ export function AnalysisView() {
                 >
                   <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
                   <XAxis dataKey="label" tick={{ fontSize: 11, fill: '#475569' }} />
-                  <YAxis
-                    tick={{ fontSize: 11, fill: '#64748b' }}
-                    unit=" jr"
-                  />
+                  <YAxis tick={{ fontSize: 11, fill: '#64748b' }} unit=" jr" />
                   <Tooltip
                     formatter={(val: number, _name, props) => {
                       const p = props?.payload as { monthlySavings?: number; savingsRatePct?: number };
@@ -1011,7 +1386,10 @@ export function AnalysisView() {
 
             <div className="h-72 w-full">
               <ResponsiveContainer width="100%" height="100%">
-                <ComposedChart data={inflationSeries} margin={{ top: 10, right: 12, left: 8, bottom: 0 }}>
+                <ComposedChart
+                  data={inflationSeries}
+                  margin={{ top: 10, right: 12, left: 8, bottom: 0 }}
+                >
                   <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
                   <XAxis dataKey="label" tick={{ fontSize: 11, fill: '#64748b' }} />
                   <YAxis
@@ -1066,7 +1444,10 @@ export function AnalysisView() {
           </div>
           <div className="h-80 w-full">
             <ResponsiveContainer width="100%" height="100%">
-              <ComposedChart data={cashflowHistory} margin={{ top: 10, right: 12, left: 8, bottom: 0 }}>
+              <ComposedChart
+                data={cashflowHistory}
+                margin={{ top: 10, right: 12, left: 8, bottom: 0 }}
+              >
                 <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
                 <XAxis dataKey="month" tick={{ fontSize: 11, fill: '#64748b' }} />
                 <YAxis
