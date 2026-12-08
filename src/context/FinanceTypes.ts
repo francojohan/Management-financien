@@ -44,6 +44,7 @@ export interface PropertyInput {
   estimatedValue: number;
   financialRegime: string;
   monthlyMortgage: number;
+  mySharePct?: number;
   notes: string;
 }
 
@@ -104,6 +105,7 @@ export interface ExpenseDefinitionInput {
   propertyId: string;
   vehicleId: string;
   active: boolean;
+  mySharePct?: number;
   notes: string;
 }
 
@@ -209,6 +211,7 @@ export interface FinanceContextValue {
   parseActualBudgetZip: (file: File) => Promise<ActualBudgetParseResult>;
   resetWorkspace: () => Promise<void>;
   refreshWorkspace?: () => Promise<void>;
+  setHousingMode?: (mode: 'renting' | 'owning' | 'both') => Promise<void>;
 }
 
 export const FinanceContext = createContext<FinanceContextValue | null>(null);

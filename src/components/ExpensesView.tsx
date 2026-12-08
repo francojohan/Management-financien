@@ -550,56 +550,6 @@ export function ExpensesView() {
             </div>
           </div>
 
-          <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <label className="text-xs font-medium text-slate-700">
-                Jouw aandeel (%) — bijv. gedeeld met partner
-              </label>
-              <div className="flex gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setDefForm({ ...defForm, mySharePct: 100 })}
-                  className={`px-2 py-0.5 text-[11px] rounded border ${
-                    (defForm.mySharePct ?? 100) === 100
-                      ? 'bg-slate-900 text-white border-slate-900'
-                      : 'bg-white text-slate-700 border-slate-200'
-                  }`}
-                >
-                  100%
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setDefForm({ ...defForm, mySharePct: 50 })}
-                  className={`px-2 py-0.5 text-[11px] rounded border ${
-                    defForm.mySharePct === 50
-                      ? 'bg-slate-900 text-white border-slate-900'
-                      : 'bg-white text-slate-700 border-slate-200'
-                  }`}
-                >
-                  50%
-                </button>
-              </div>
-            </div>
-            <div className="flex items-center gap-3">
-              <NumericInput
-                min={0}
-                max={100}
-                step="0.5"
-                value={defForm.mySharePct ?? 100}
-                onValueChange={(v) =>
-                  setDefForm({ ...defForm, mySharePct: Math.max(0, Math.min(100, v)) })
-                }
-                className="w-28 px-2.5 py-1.5 text-sm font-num border border-slate-300 rounded-lg bg-white"
-              />
-              <span className="text-xs text-slate-600">
-                Jouw deel:{' '}
-                <strong className="text-slate-900">
-                  {formatEUR((defForm.defaultAmount * (defForm.mySharePct ?? 100)) / 100)}
-                </strong>
-              </span>
-            </div>
-          </div>
-
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">
@@ -804,56 +754,6 @@ export function ExpensesView() {
             </div>
           </div>
 
-          <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <label className="text-xs font-medium text-slate-700">
-                Jouw aandeel (%) — bijv. gedeeld met partner
-              </label>
-              <div className="flex gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setDefForm({ ...defForm, mySharePct: 100 })}
-                  className={`px-2 py-0.5 text-[11px] rounded border ${
-                    (defForm.mySharePct ?? 100) === 100
-                      ? 'bg-slate-900 text-white border-slate-900'
-                      : 'bg-white text-slate-700 border-slate-200'
-                  }`}
-                >
-                  100%
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setDefForm({ ...defForm, mySharePct: 50 })}
-                  className={`px-2 py-0.5 text-[11px] rounded border ${
-                    defForm.mySharePct === 50
-                      ? 'bg-slate-900 text-white border-slate-900'
-                      : 'bg-white text-slate-700 border-slate-200'
-                  }`}
-                >
-                  50%
-                </button>
-              </div>
-            </div>
-            <div className="flex items-center gap-3">
-              <NumericInput
-                min={0}
-                max={100}
-                step="0.5"
-                value={defForm.mySharePct ?? 100}
-                onValueChange={(v) =>
-                  setDefForm({ ...defForm, mySharePct: Math.max(0, Math.min(100, v)) })
-                }
-                className="w-28 px-2.5 py-1.5 text-sm font-num border border-slate-300 rounded-lg bg-white"
-              />
-              <span className="text-xs text-slate-600">
-                Jouw deel:{' '}
-                <strong className="text-slate-900">
-                  {formatEUR((defForm.defaultAmount * (defForm.mySharePct ?? 100)) / 100)}
-                </strong>
-              </span>
-            </div>
-          </div>
-
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">
@@ -878,56 +778,6 @@ export function ExpensesView() {
                 onChange={(e) => setEntryForm({ ...entryForm, date: e.target.value })}
                 className="w-full px-3 py-2 text-sm font-num border border-slate-300 rounded-lg"
               />
-            </div>
-          </div>
-
-          <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <label className="text-xs font-medium text-slate-700">
-                Jouw aandeel (%) — bijv. gedeeld met partner
-              </label>
-              <div className="flex gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setDefForm({ ...defForm, mySharePct: 100 })}
-                  className={`px-2 py-0.5 text-[11px] rounded border ${
-                    (defForm.mySharePct ?? 100) === 100
-                      ? 'bg-slate-900 text-white border-slate-900'
-                      : 'bg-white text-slate-700 border-slate-200'
-                  }`}
-                >
-                  100%
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setDefForm({ ...defForm, mySharePct: 50 })}
-                  className={`px-2 py-0.5 text-[11px] rounded border ${
-                    defForm.mySharePct === 50
-                      ? 'bg-slate-900 text-white border-slate-900'
-                      : 'bg-white text-slate-700 border-slate-200'
-                  }`}
-                >
-                  50%
-                </button>
-              </div>
-            </div>
-            <div className="flex items-center gap-3">
-              <NumericInput
-                min={0}
-                max={100}
-                step="0.5"
-                value={defForm.mySharePct ?? 100}
-                onValueChange={(v) =>
-                  setDefForm({ ...defForm, mySharePct: Math.max(0, Math.min(100, v)) })
-                }
-                className="w-28 px-2.5 py-1.5 text-sm font-num border border-slate-300 rounded-lg bg-white"
-              />
-              <span className="text-xs text-slate-600">
-                Jouw deel:{' '}
-                <strong className="text-slate-900">
-                  {formatEUR((defForm.defaultAmount * (defForm.mySharePct ?? 100)) / 100)}
-                </strong>
-              </span>
             </div>
           </div>
 

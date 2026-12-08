@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import { useFinance } from '../context/FinanceContext';
 import { NumericInput } from './NumericInput';
-import { formatEUR } from '../lib/formatters';
+import { formatEUR, getTodayISO } from '../lib/formatters';
 import type {
   ActualBudgetParseResult,
   ActualParsedTransaction,
@@ -336,19 +336,7 @@ export function ActualBudgetImportPanel() {
         productType: acc.suggestedType,
         initialBalance: acc.balanceEur,
         currentBalance: acc.balanceEur,
-        expectedReturnRate:
-          acc.suggestedType === 'belegging'
-            ? 6.5
-            : acc.suggestedType === 'pensioensparen'
-              ? 5.0
-              : 2.0,
-        isMarketTracked: false,
-        tickerSymbol: '',
-        sharesCount: 0,
-        lastQuotePrice: 0,
-        lastQuoteCurrency: 'EUR',
-        lastQuoteDate: '',
-        active: !acc.closed,
+        startDate: getTodayISO(),
         notes: `Geïmporteerd uit Actual Budget (${result.budgetName})`,
       });
     }
@@ -483,21 +471,20 @@ export function ActualBudgetImportPanel() {
             name: 'Hoofdwagen',
             licensePlate: '',
             fuelType: 'benzine',
-            currentOdometer: 0,
+            initialOdometer: 0,
+            purchaseYear: new Date().getFullYear(),
             notes: 'Automatisch aangemaakt bij Actual Budget-import',
           });
         }
         const vehicleIdToUse = targetVehicle?.id || '';
-        const vehicleNameToUse = targetVehicle?.name || 'Hoofdwagen';
         if (vehicleIdToUse) {
           await importFuelLogs(
             fuelRows.map((r) => ({
               vehicleId: vehicleIdToUse,
-              vehicleName: vehicleNameToUse,
               date: r.date,
               odometer: 0,
+              amount: r.amount,
               liters: 0,
-              totalCost: r.amount,
               notes: [r.payeeName, r.notes].filter(Boolean).join(' • ').slice(0, 300),
             })),
           );

@@ -29,18 +29,44 @@ import { SavingsView } from './components/SavingsView';
 import { VehiclesView } from './components/VehiclesView';
 import { FinanceProvider, useFinance } from './context/FinanceContext';
 import { exportBackupToExcel, exportBackupToJSON } from './lib/backupExporter';
-import type { AppSection } from './types/finance';
+import type { AppSection, HousingMode } from './types/finance';
 
-const NAV_ITEMS: { id: AppSection; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
-  { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
-  { id: 'inkomsten', label: 'Inkomsten', icon: Wallet },
-  { id: 'vastgoed', label: 'Wonen & Vastgoed', icon: Building2 },
-  { id: 'sparen', label: 'Spaarproducten', icon: Landmark },
-  { id: 'uitgaven', label: 'Vaste uitgaven', icon: Receipt },
-  { id: 'autos', label: "Auto's", icon: Car },
-  { id: 'analyse', label: 'Analyse', icon: Activity },
-  { id: 'import', label: 'Import & Back-up', icon: FileSpreadsheet },
-];
+interface NavGroup {
+  title: string;
+  items: { id: AppSection; label: string; icon: React.ComponentType<{ className?: string }> }[];
+}
+
+function getNavGroups(housingMode: HousingMode): NavGroup[] {
+  const housingLabel =
+    housingMode === 'renting'
+      ? 'Huurwoning'
+      : housingMode === 'owning'
+        ? 'Vastgoed'
+        : 'Wonen & Vastgoed';
+  return [
+    {
+      title: 'Overzicht',
+      items: [
+        { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+        { id: 'analyse', label: 'Analyse & Prognose', icon: Activity },
+      ],
+    },
+    {
+      title: 'Geldstroom & Bezit',
+      items: [
+        { id: 'inkomsten', label: 'Inkomsten', icon: Wallet },
+        { id: 'sparen', label: 'Spaarproducten', icon: Landmark },
+        { id: 'uitgaven', label: 'Vaste uitgaven', icon: Receipt },
+        { id: 'vastgoed', label: housingLabel, icon: Building2 },
+        { id: 'autos', label: "Auto's", icon: Car },
+      ],
+    },
+    {
+      title: 'Beheer',
+      items: [{ id: 'import', label: 'Import & Back-up', icon: FileSpreadsheet }],
+    },
+  ];
+}
 
 function WorkspaceShell() {
   const {
@@ -48,6 +74,7 @@ function WorkspaceShell() {
     user,
     authReady,
     dataLoading,
+    profile,
     persons,
     properties,
     incomeSources,
@@ -62,7 +89,10 @@ function WorkspaceShell() {
     showToast,
     changePassword,
     signOut,
+    setHousingMode,
   } = useFinance();
+  const housingMode: HousingMode = profile?.housingMode ?? 'both';
+  const navGroups = getNavGroups(housingMode);
   const [section, setSection] = useState<AppSection>('dashboard');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [aiDrawerOpen, setAiDrawerOpen] = useState(false);
@@ -154,7 +184,8 @@ function WorkspaceShell() {
     return <LoginScreen />;
   }
 
-  const currentNav = NAV_ITEMS.find((n) => n.id === section) || NAV_ITEMS[0];
+  const allNavItems = navGroups.flatMap((g) => g.items);
+  const currentNav = allNavItems.find((n) => n.id === section) || allNavItems[0];
 
   const handleSelectSection = (next: AppSection) => {
     setSection(next);
@@ -171,33 +202,71 @@ function WorkspaceShell() {
           </span>
         </div>
 
-        <nav className="flex-1 px-3 py-5 space-y-1">
-          {NAV_ITEMS.map((item) => {
-            const Icon = item.icon;
-            const active = section === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => handleSelectSection(item.id)}
-                className={`w-full flex items-center gap-3 px-3.5 py-2.5 text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  active
-                    ? 'bg-slate-900 text-white'
-                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-                }`}
-              >
-                <Icon className="w-4 h-4 shrink-0" />
-                <span>{item.label}</span>
-              </button>
-            );
-          })}
+        <nav className="flex-1 px-3 py-4 space-y-4 overflow-y-auto">
+          {navGroups.map((group) => (
+            <div key={group.title} className="space-y-1">
+              <div className="px-3 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                {group.title}
+              </div>
+              {group.items.map((item) => {
+                const Icon = item.icon;
+                const active = section === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => handleSelectSection(item.id)}
+                    className={`w-full flex items-center gap-3 px-3.5 py-2 text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      active
+                        ? 'bg-slate-900 text-white'
+                        : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                    }`}
+                  >
+                    <Icon className="w-4 h-4 shrink-0" />
+                    <span>{item.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          ))}
         </nav>
 
-        <div className="p-4 border-t border-slate-200">
-          <p className="text-xs font-medium text-slate-900 truncate">
-            {user.displayName || 'Gebruiker'}
-          </p>
-          <p className="text-xs text-slate-500 truncate mt-0.5">{user.email}</p>
+        <div className="p-4 border-t border-slate-200 space-y-3">
+          {setHousingMode && (
+            <div>
+              <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 mb-1.5">
+                Woonmodus
+              </div>
+              <div className="grid grid-cols-3 gap-1 p-0.5 bg-slate-100 rounded-lg">
+                {(
+                  [
+                    { id: 'renting', label: 'Huurder' },
+                    { id: 'owning', label: 'Eigenaar' },
+                    { id: 'both', label: 'Beide' },
+                  ] as const
+                ).map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => void setHousingMode(m.id)}
+                    className={`py-1 text-[11px] font-medium rounded-md transition-colors cursor-pointer ${
+                      housingMode === m.id
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+          <div>
+            <p className="text-xs font-medium text-slate-900 truncate">
+              {user.displayName || 'Gebruiker'}
+            </p>
+            <p className="text-xs text-slate-500 truncate mt-0.5">{user.email}</p>
+          </div>
           {authMode === 'standalone' && (
             <button
               type="button"
@@ -242,26 +311,33 @@ function WorkspaceShell() {
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <nav className="flex-1 px-3 py-4 space-y-1">
-              {NAV_ITEMS.map((item) => {
-                const Icon = item.icon;
-                const active = section === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => handleSelectSection(item.id)}
-                    className={`w-full flex items-center gap-3 px-3.5 py-2.5 text-sm font-medium rounded-lg transition-colors ${
-                      active
-                        ? 'bg-slate-900 text-white'
-                        : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-                    }`}
-                  >
-                    <Icon className="w-4 h-4 shrink-0" />
-                    <span>{item.label}</span>
-                  </button>
-                );
-              })}
+            <nav className="flex-1 px-3 py-4 space-y-4 overflow-y-auto">
+              {navGroups.map((group) => (
+                <div key={group.title} className="space-y-1">
+                  <div className="px-3 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                    {group.title}
+                  </div>
+                  {group.items.map((item) => {
+                    const Icon = item.icon;
+                    const active = section === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => handleSelectSection(item.id)}
+                        className={`w-full flex items-center gap-3 px-3.5 py-2 text-sm font-medium rounded-lg transition-colors ${
+                          active
+                            ? 'bg-slate-900 text-white'
+                            : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                        }`}
+                      >
+                        <Icon className="w-4 h-4 shrink-0" />
+                        <span>{item.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              ))}
             </nav>
             <div className="p-4 border-t border-slate-200">
               <p className="text-xs font-medium text-slate-900 truncate">

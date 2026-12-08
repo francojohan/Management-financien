@@ -373,26 +373,40 @@ function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunctio
 function readFullWorkspace(accountId: string) {
   return withAccountDb(accountId, (db) => {
     const profRow = db
-      .prepare('SELECT id, initialized_defaults, initialized_persons, currency FROM profile WHERE id = ?')
+      .prepare(
+        'SELECT id, initialized_defaults, initialized_persons, currency, housing_mode FROM profile WHERE id = ?',
+      )
       .get('main') as
-      | { id: string; initialized_defaults: number; initialized_persons: number; currency: string }
+      | {
+          id: string;
+          initialized_defaults: number;
+          initialized_persons: number;
+          currency: string;
+          housing_mode: string;
+        }
       | undefined;
+
+    const rawMode = profRow?.housing_mode;
+    const housingMode =
+      rawMode === 'renting' || rawMode === 'owning' || rawMode === 'both' ? rawMode : 'both';
 
     const profile = profRow
       ? {
-        id: accountId,
-        ownerId: accountId,
-        initializedDefaults: Boolean(profRow.initialized_defaults),
-        initializedPersons: Boolean(profRow.initialized_persons),
-        currency: 'EUR' as const,
-      }
+          id: accountId,
+          ownerId: accountId,
+          initializedDefaults: Boolean(profRow.initialized_defaults),
+          initializedPersons: Boolean(profRow.initialized_persons),
+          currency: 'EUR' as const,
+          housingMode,
+        }
       : {
-        id: accountId,
-        ownerId: accountId,
-        initializedDefaults: false,
-        initializedPersons: false,
-        currency: 'EUR' as const,
-      };
+          id: accountId,
+          ownerId: accountId,
+          initializedDefaults: false,
+          initializedPersons: false,
+          currency: 'EUR' as const,
+          housingMode: 'both' as const,
+        };
 
     const persons = (
       db.prepare('SELECT id, name, role, notes FROM persons ORDER BY name ASC').all() as {
@@ -897,6 +911,28 @@ async function startServer() {
       res.json(readFullWorkspace(req.account!.id));
     } catch {
       res.status(500).json({ error: 'Kon gegevens niet laden.' });
+    }
+  });
+
+  app.put('/api/workspace/profile', requireAuth, (req: AuthenticatedRequest, res) => {
+    try {
+      const accountId = req.account!.id;
+      const rawMode = req.body?.housingMode;
+      const housingMode =
+        rawMode === 'renting' || rawMode === 'owning' || rawMode === 'both' ? rawMode : 'both';
+      const now = new Date().toISOString();
+      withAccountDb(accountId, (db) => {
+        db.prepare(
+          `INSERT INTO profile (id, initialized_defaults, initialized_persons, currency, housing_mode, updated_at)
+           VALUES ('main', 1, 1, 'EUR', ?, ?)
+           ON CONFLICT(id) DO UPDATE SET
+             housing_mode = excluded.housing_mode,
+             updated_at = excluded.updated_at`,
+        ).run(housingMode, now);
+      });
+      res.json(readFullWorkspace(accountId));
+    } catch {
+      res.status(500).json({ error: 'Kon profielinstelling niet opslaan.' });
     }
   });
 

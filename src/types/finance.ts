@@ -55,12 +55,15 @@ export type AppSection =
 
 export type WealthTimeframe = '6M' | '1J' | '3J' | '5J' | 'ALLES';
 
+export type HousingMode = 'renting' | 'owning' | 'both';
+
 export interface UserProfile {
   id: string;
   ownerId: string;
   initializedDefaults: boolean;
   initializedPersons?: boolean;
   currency: 'EUR';
+  housingMode?: HousingMode;
 }
 
 export interface Person {

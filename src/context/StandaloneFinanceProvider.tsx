@@ -300,6 +300,24 @@ export function StandaloneFinanceProvider({
     showToast('Alle financiële gegevens in dit account zijn gewist.');
   }, [apiRequest, applyWorkspace, showToast]);
 
+  const setHousingMode = useCallback(
+    async (mode: 'renting' | 'owning' | 'both') => {
+      const ws = await apiRequest<WorkspaceResponse>('/api/workspace/profile', {
+        method: 'PUT',
+        body: JSON.stringify({ housingMode: mode }),
+      });
+      applyWorkspace(ws);
+      showToast(
+        mode === 'renting'
+          ? 'Woonmodus ingesteld op: Huurder'
+          : mode === 'owning'
+            ? 'Woonmodus ingesteld op: Eigenaar'
+            : 'Woonmodus ingesteld op: Huur & Eigendom',
+      );
+    },
+    [apiRequest, applyWorkspace, showToast],
+  );
+
   const mutateAdd = useCallback(
     async (collection: string, body: unknown, toast: string) => {
       const ws = await apiRequest<WorkspaceResponse>(`/api/workspace/items/${collection}`, {
@@ -384,6 +402,7 @@ export function StandaloneFinanceProvider({
       restoreBackupFromJSON,
       resetWorkspace,
       refreshWorkspace: () => loadWorkspace(),
+      setHousingMode,
       // Persons
       addPerson: (input: PersonInput) => mutateAdd('persons', input, 'Persoon toegevoegd'),
       updatePerson: (id: string, input: PersonInput) =>
@@ -494,6 +513,7 @@ export function StandaloneFinanceProvider({
       restoreBackupFromJSON,
       resetWorkspace,
       loadWorkspace,
+      setHousingMode,
       mutateAdd,
       mutateUpdate,
       mutateDelete,

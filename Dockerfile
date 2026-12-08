@@ -6,11 +6,13 @@ WORKDIR /app
 COPY package.json package-lock.json* ./
 RUN npm install --no-audit --no-fund --legacy-peer-deps
 
-COPY index.html tsconfig.json vite.config.ts ./
+COPY index.html tsconfig.json vite.config.ts firebase-applet-config.json* ./
 COPY src ./src
+COPY server.ts ./server.ts
+COPY server ./server
 
 ENV VITE_STANDALONE_ONLY=true
-RUN npm run build
+RUN npm run lint && npm run build
 
 # Stage 2: Minimal production runtime with built-in Node 22 SQLite (zero native compilers)
 FROM node:22-slim AS runtime

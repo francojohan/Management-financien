@@ -202,15 +202,13 @@ export interface WorkspaceLike {
     productType: string;
     initialBalance: number;
     currentBalance: number;
-    expectedReturnRate: number;
-    isMarketTracked: boolean;
-    tickerSymbol: string;
-    sharesCount: number;
-    active: boolean;
+    startDate: string;
+    ticker?: string;
+    shares?: number;
   }>;
   savingsReturns: Array<{
     id: string;
-    returnType: string;
+    entryType: string;
     amount: number;
     date: string;
   }>;
@@ -236,12 +234,12 @@ export interface WorkspaceLike {
     name: string;
     licensePlate: string;
     fuelType: string;
-    currentOdometer: number;
+    initialOdometer: number;
   }>;
   fuelLogs: Array<{
     id: string;
     date: string;
-    totalCost: number;
+    amount: number;
     liters: number;
   }>;
 }
@@ -308,7 +306,7 @@ export function buildFinancialContextSummary(
   activeSection?: string,
   compact = false,
 ): string {
-  const activeSavings = workspace.savingsProducts.filter((p) => p.active);
+  const activeSavings = workspace.savingsProducts;
   const totalLiquid = activeSavings.reduce((s, p) => s + (p.currentBalance || 0), 0);
   const totalProperty = workspace.properties
     .filter((p) => p.propertyType !== 'huurwoning')
@@ -345,7 +343,7 @@ export function buildFinancialContextSummary(
   const recentFuelMonthly =
     workspace.fuelLogs
       .filter((f) => f.date >= cutoffIso)
-      .reduce((s, f) => s + (f.totalCost || 0), 0) / 12;
+      .reduce((s, f) => s + (f.amount || 0), 0) / 12;
 
   const totalMonthlyOutflow = monthlyFixedExpense + totalMortgage + recentFuelMonthly;
   const monthlyNetSavings = monthlyIncome - totalMonthlyOutflow;
@@ -376,12 +374,10 @@ export function buildFinancialContextSummary(
       naam: p.name,
       instelling: p.institution,
       type: p.productType,
-      actief: p.active,
-      startsadoEUR: Math.round(p.initialBalance),
+      startsaldoEUR: Math.round(p.initialBalance),
       huidigSaldoEUR: Math.round(p.currentBalance),
-      verwachtRendementPct: p.expectedReturnRate,
-      beursTicker: p.isMarketTracked ? p.tickerSymbol : null,
-      aantalStuks: p.isMarketTracked ? p.sharesCount : null,
+      beursTicker: p.ticker || null,
+      aantalStuks: p.shares || null,
     })),
     spaarboekingenAantal: workspace.savingsReturns.length,
     vastgoed: workspace.properties.map((p) => ({
@@ -418,7 +414,7 @@ export function buildFinancialContextSummary(
       id: v.id,
       naam: v.name,
       brandstof: v.fuelType,
-      kilometerstand: v.currentOdometer,
+      kilometerstand: v.initialOdometer,
     })),
     tankbeurtenAantal: workspace.fuelLogs.length,
   };

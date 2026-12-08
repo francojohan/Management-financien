@@ -52,6 +52,7 @@ const EMPTY_SOURCE: IncomeSourceInput = {
 
 export function PropertiesView() {
   const {
+    profile,
     persons,
     properties,
     incomeSources,
@@ -128,6 +129,10 @@ export function PropertiesView() {
     () => filteredEntries.reduce((sum, e) => sum + e.amount, 0),
     [filteredEntries],
   );
+
+  const housingMode = profile?.housingMode ?? 'both';
+  const showRenting = housingMode === 'renting' || housingMode === 'both';
+  const showOwning = housingMode === 'owning' || housingMode === 'both';
 
   // Handlers: Property
   const rentedProperties = useMemo(
@@ -284,30 +289,43 @@ export function PropertiesView() {
       {/* Header Toolbar */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h2 className="text-xl font-bold text-slate-900">Wonen, Huur &amp; Vastgoed</h2>
+          <h2 className="text-xl font-bold text-slate-900">
+            {housingMode === 'renting'
+              ? 'Huurwoning'
+              : housingMode === 'owning'
+                ? 'Vastgoed & Huurinkomsten'
+                : 'Wonen, Huur & Vastgoed'}
+          </h2>
           <p className="text-sm text-slate-500 mt-0.5">
-            Beheer uw huurwoning (met partnerverdeling) apart van uw eigen vastgoed en
-            huurinkomsten.
+            {housingMode === 'renting'
+              ? 'Beheer uw huurwoning en de maandelijkse kostenverdeling met uw partner.'
+              : housingMode === 'owning'
+                ? 'Beheer uw eigen of verhuurd vastgoed, hypotheken en opbrengsten.'
+                : 'Beheer uw huurwoning (met partnerverdeling) apart van uw eigen vastgoed en huurinkomsten.'}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2.5">
-          <button
-            type="button"
-            onClick={() => openNewProperty('huurwoning')}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200 rounded-lg hover:bg-indigo-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            Huurwoning toevoegen
-          </button>
-          <button
-            type="button"
-            onClick={() => openNewProperty('hoofdwoning')}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            Eigen vastgoed toevoegen
-          </button>
-          {ownedProperties.length > 0 && (
+          {showRenting && (
+            <button
+              type="button"
+              onClick={() => openNewProperty('huurwoning')}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200 rounded-lg hover:bg-indigo-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Huurwoning toevoegen
+            </button>
+          )}
+          {showOwning && (
+            <button
+              type="button"
+              onClick={() => openNewProperty('hoofdwoning')}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Eigen vastgoed toevoegen
+            </button>
+          )}
+          {showOwning && ownedProperties.length > 0 && (
             <>
               <button
                 type="button"

@@ -121,7 +121,7 @@ export function AnalysisView() {
   }, [authMode]);
 
   const workspaceRefined = useMemo(() => {
-    const activeSavings = savingsProducts.filter((p) => p.active);
+    const activeSavings = savingsProducts;
     const totalLiquid = activeSavings.reduce((sum, p) => sum + (p.currentBalance || 0), 0);
     // Locked retirement funds (pensioensparen) cannot be used for emergency buffer or house down payment
     const freeLiquid = activeSavings
@@ -136,9 +136,12 @@ export function AnalysisView() {
     if (totalLiquid > 0) {
       for (const p of activeSavings) {
         const w = (p.currentBalance || 0) / totalLiquid;
-        const defaultRet =
-          p.productType === 'belegging' || p.productType === 'pensioensparen' ? 6.5 : 1.8;
-        const r = p.expectedReturnRate > 0 ? p.expectedReturnRate : defaultRet;
+        const r =
+          p.productType === 'belegging'
+            ? 6.5
+            : p.productType === 'pensioensparen'
+              ? 5.0
+              : 1.8;
         const vol =
           p.productType === 'belegging'
             ? 14.5
@@ -194,7 +197,7 @@ export function AnalysisView() {
     // Car-specific costs: fuel + car-linked expenses (from LubeLogger / Vaste uitgaven)
     const recentFuel = fuelLogs
       .filter((f) => f.date >= cutoffIso)
-      .reduce((sum, f) => sum + (f.totalCost || 0), 0);
+      .reduce((sum, f) => sum + (f.amount || 0), 0);
     const monthlyFuel = recentFuel / 12;
 
     const recurringCarDefs = expenseDefinitions
@@ -210,11 +213,11 @@ export function AnalysisView() {
 
     // Average monthly transfers ("storting") to savings/investment accounts over last 12 months
     const recentTransfers = savingsReturns
-      .filter((r) => r.date >= cutoffIso && r.returnType === 'storting' && r.amount > 0)
+      .filter((r) => r.date >= cutoffIso && r.entryType === 'storting' && r.amount > 0)
       .reduce((sum, r) => sum + r.amount, 0);
     const transferMonths = new Set(
       savingsReturns
-        .filter((r) => r.date >= cutoffIso && r.returnType === 'storting' && r.amount > 0)
+        .filter((r) => r.date >= cutoffIso && r.entryType === 'storting' && r.amount > 0)
         .map((r) => r.date.slice(0, 7)),
     ).size;
     const avgMonthlyInvestTransfer =
@@ -1180,7 +1183,10 @@ export function AnalysisView() {
                         tickFormatter={(v) => `€${Math.round(Number(v) / 1000)}k`}
                       />
                       <Tooltip
-                        formatter={(value: number, name: string) => [formatEUR(value, 0), name]}
+                        formatter={(value, name) => [
+                          formatEUR(Number(value) || 0, 0),
+                          String(name ?? ''),
+                        ]}
                         labelFormatter={(label) => `Jaar: ${label}`}
                       />
                       <Legend wrapperStyle={{ fontSize: '11px' }} />
@@ -1334,10 +1340,10 @@ export function AnalysisView() {
           workspaceRefined.monthlyIncome - jointMyAmount - personalOutflow,
         );
         const allocatableProducts = savingsProducts.filter(
-          (p) => p.active && p.productType !== 'pensioensparen',
+          (p) => p.productType !== 'pensioensparen',
         );
         const lockedPensionProducts = savingsProducts.filter(
-          (p) => p.active && p.productType === 'pensioensparen',
+          (p) => p.productType === 'pensioensparen',
         );
         const totalPct = allocatableProducts.reduce(
           (s, p) => s + (productPcts[p.id] ?? 0),
@@ -1637,10 +1643,10 @@ export function AnalysisView() {
                   <XAxis dataKey="label" tick={{ fontSize: 11, fill: '#475569' }} />
                   <YAxis tick={{ fontSize: 11, fill: '#64748b' }} unit=" jr" />
                   <Tooltip
-                    formatter={(val: number, _name, props) => {
+                    formatter={(val, _name, props) => {
                       const p = props?.payload as { monthlySavings?: number; savingsRatePct?: number };
                       return [
-                        `${val} jaar (${p?.savingsRatePct ?? 0}% = ${formatEUR(p?.monthlySavings ?? 0, 0)}/mnd)`,
+                        `${Number(val) || 0} jaar (${p?.savingsRatePct ?? 0}% = ${formatEUR(p?.monthlySavings ?? 0, 0)}/mnd)`,
                         'Tijd tot doel',
                       ];
                     }}
@@ -1683,7 +1689,7 @@ export function AnalysisView() {
                           <Cell key={b.name} fill={b.color} />
                         ))}
                       </Pie>
-                      <Tooltip formatter={(val: number) => formatEUR(val, 0)} />
+                      <Tooltip formatter={(val) => formatEUR(Number(val) || 0, 0)} />
                     </PieChart>
                   </ResponsiveContainer>
                 </div>
@@ -1745,7 +1751,9 @@ export function AnalysisView() {
                     tick={{ fontSize: 11, fill: '#64748b' }}
                     tickFormatter={(v) => `€${Math.round(Number(v) / 1000)}k`}
                   />
-                  <Tooltip formatter={(v: number, name: string) => [formatEUR(v, 0), name]} />
+                  <Tooltip
+                    formatter={(v, name) => [formatEUR(Number(v) || 0, 0), String(name ?? '')]}
+                  />
                   <Legend wrapperStyle={{ fontSize: '11px' }} />
                   <Area
                     type="monotone"

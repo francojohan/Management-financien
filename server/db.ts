@@ -88,6 +88,7 @@ function initAccountSchema(db: DatabaseSync): void {
       initialized_defaults INTEGER NOT NULL DEFAULT 0,
       initialized_persons INTEGER NOT NULL DEFAULT 0,
       currency TEXT NOT NULL DEFAULT 'EUR',
+      housing_mode TEXT NOT NULL DEFAULT 'both',
       updated_at TEXT NOT NULL
     );
 
@@ -258,6 +259,12 @@ function initAccountSchema(db: DatabaseSync): void {
   );
   if (!expDefCols.has('my_share_pct')) {
     db.exec('ALTER TABLE expense_definitions ADD COLUMN my_share_pct REAL NOT NULL DEFAULT 100');
+  }
+  const profCols = new Set(
+    (db.prepare('PRAGMA table_info(profile)').all() as { name: string }[]).map((c) => c.name),
+  );
+  if (!profCols.has('housing_mode')) {
+    db.exec("ALTER TABLE profile ADD COLUMN housing_mode TEXT NOT NULL DEFAULT 'both'");
   }
 }
 

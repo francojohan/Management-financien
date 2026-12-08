@@ -53,7 +53,6 @@ export function computeWealthBreakdown(
   let pensioenTotal = 0;
 
   for (const p of savingsProducts) {
-    if (!p.active) continue;
     const bal = Math.max(0, p.currentBalance || 0);
     if (p.productType === 'pensioensparen') {
       pensioenTotal += bal;
@@ -61,8 +60,7 @@ export function computeWealthBreakdown(
       investTotal += bal;
     } else {
       cashTotal += bal;
-      const rate = p.expectedReturnRate > 0 ? p.expectedReturnRate : 1.5;
-      cashWeightedRate += bal * rate;
+      cashWeightedRate += bal * 1.5;
     }
   }
 
@@ -198,7 +196,7 @@ export function buildMonthlyCashflowHistory(
   for (const fl of fuelLogs) {
     const ym = (fl.date || '').slice(0, 7);
     const bucket = map.get(ym);
-    if (bucket) bucket.fuel += fl.totalCost || 0;
+    if (bucket) bucket.fuel += fl.amount || 0;
   }
 
   return Array.from(map.entries()).map(([month, v]) => {
