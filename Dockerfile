@@ -1,5 +1,5 @@
 # Stage 1: Build standalone frontend (zero Firebase / zero external font links)
-FROM node:24-slim AS builder
+FROM node:26-slim AS builder
 
 WORKDIR /app
 
@@ -15,7 +15,7 @@ ENV VITE_STANDALONE_ONLY=true
 RUN npm run lint && npm run build
 
 # Stage 2: Minimal production runtime with built-in Node 22 SQLite (zero native compilers)
-FROM node:24-alpine AS runtime
+FROM node:26-alpine AS runtime
 
 WORKDIR /app
 
