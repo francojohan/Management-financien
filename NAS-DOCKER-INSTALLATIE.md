@@ -39,5 +39,16 @@ Alle accounts en databases staan overzichtelijk in de map `./data/`:
 - `./data/accounts.db` — gebruikersnamen en versleutelde wachtwoorden (scrypt)
 - `./data/accounts/<id>.db` — één apart databasebestand per account
 
+## Automatische Docker-updates via GitHub Container Registry (GHCR)
+Bij elke push naar `main` of `master` bouwt de GitHub Action (`.github/workflows/docker-publish.yml`) automatisch een multi-architecture Docker image (`linux/amd64` en `linux/arm64`) en publiceert die naar:
+
+`ghcr.io/<uw-github-gebruikersnaam>/<uw-repository>:latest`
+
+U kunt in `docker-compose.yml` dan desgewenst `build:` vervangen door `image: ghcr.io/<uw-github-gebruikersnaam>/<uw-repository>:latest` en met `docker compose pull && docker compose up -d` updaten.
+
+Optioneel kunt u voor de AI-assistent op uw NAS omgevingsvariabelen toevoegen aan `docker-compose.yml`:
+- Voor Gemini: `GEMINI_API_KEY=<uw-sleutel>`
+- Voor een lokale Ollama-server op uw NAS/netwerk: `AI_PROVIDER=ollama`, `OLLAMA_BASE_URL=http://<ollama-ip>:11434`, `OLLAMA_MODEL=llama3.1:8b`
+
 ## Bereikbaarheid vanaf uw smartphone (buitenshuis)
 Voor veilige toegang vanaf uw smartphone onderweg raden we **Tailscale** of uw NAS **VPN / HTTPS reverse proxy** (bijv. Synology Reverse Proxy met Let's Encrypt) aan, zodat uw verkeer altijd versleuteld blijft.

@@ -68,12 +68,23 @@ export function DashboardView({ onNavigate }: DashboardViewProps) {
     [properties],
   );
 
-  const totalSavings = useMemo(
-    () => savingsProducts.reduce((sum, p) => sum + p.currentBalance, 0),
+  const totalPureSavings = useMemo(
+    () =>
+      savingsProducts
+        .filter((p) => p.productType !== 'belegging')
+        .reduce((sum, p) => sum + p.currentBalance, 0),
     [savingsProducts],
   );
 
-  const totalNetWorth = totalPropertyValue + totalSavings;
+  const totalInvestments = useMemo(
+    () =>
+      savingsProducts
+        .filter((p) => p.productType === 'belegging')
+        .reduce((sum, p) => sum + p.currentBalance, 0),
+    [savingsProducts],
+  );
+
+  const totalNetWorth = totalPropertyValue + totalPureSavings + totalInvestments;
 
   const ytdIncomeBreakdown = useMemo(() => {
     let general = 0;
@@ -278,7 +289,8 @@ export function DashboardView({ onNavigate }: DashboardViewProps) {
             {formatEUR(totalNetWorth, 0)}
           </p>
           <p className="text-xs text-slate-500 mt-2">
-            Vastgoed {formatEUR(totalPropertyValue, 0)} · Sparen {formatEUR(totalSavings, 0)}
+            Vastgoed {formatEUR(totalPropertyValue, 0)} · Sparen {formatEUR(totalPureSavings, 0)} ·
+            Beleggen {formatEUR(totalInvestments, 0)}
           </p>
         </div>
 

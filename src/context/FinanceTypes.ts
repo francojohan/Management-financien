@@ -10,6 +10,7 @@ import type {
   IncomeCategory,
   IncomeEntry,
   IncomeSource,
+  InvestmentAssetClass,
   Person,
   Property,
   PropertyType,
@@ -81,6 +82,13 @@ export interface SavingsProductInput {
   lastPrice?: number;
   priceCurrency?: string;
   lastPriceUpdatedAt?: string;
+  isin?: string;
+  costBasis?: number;
+  expectedReturnPct?: number;
+  volatilityPct?: number;
+  dividendYieldPct?: number;
+  terPct?: number;
+  assetClass?: InvestmentAssetClass;
 }
 
 export interface SavingsReturnInput {
@@ -163,6 +171,8 @@ export interface FinanceContextValue {
   signOut: () => Promise<void>;
   initializeWorkspace: (mode: 'three_properties' | 'with_templates' | 'empty') => Promise<void>;
   restoreBackupFromJSON: (backup: unknown, mode?: 'replace' | 'merge') => Promise<number>;
+  refreshWorkspace: () => Promise<void>;
+  getAuthHeaders: () => Record<string, string>;
   // Persons
   addPerson: (input: PersonInput) => Promise<void>;
   updatePerson: (id: string, input: PersonInput) => Promise<void>;

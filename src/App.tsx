@@ -10,14 +10,18 @@ import {
   LogOut,
   Menu,
   Receipt,
+  TrendingUp,
   Wallet,
   X,
 } from 'lucide-react';
+import { AiAssistantDrawer } from './components/AiAssistantDrawer';
+import { AiContextInsightCard } from './components/AiContextInsightCard';
 import { DashboardView } from './components/DashboardView';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ExpensesView } from './components/ExpensesView';
 import { ImportView } from './components/ImportView';
 import { IncomesView } from './components/IncomesView';
+import { InvestmentsView } from './components/InvestmentsView';
 import { LoginScreen } from './components/LoginScreen';
 import { Modal } from './components/Modal';
 import { PropertiesView } from './components/PropertiesView';
@@ -32,6 +36,7 @@ const NAV_ITEMS: { id: AppSection; label: string; icon: React.ComponentType<{ cl
   { id: 'inkomsten', label: 'Inkomsten', icon: Wallet },
   { id: 'vastgoed', label: 'Vastgoed', icon: Building2 },
   { id: 'sparen', label: 'Spaarproducten', icon: Landmark },
+  { id: 'beleggen', label: 'Beleggingen', icon: TrendingUp },
   { id: 'uitgaven', label: 'Vaste uitgaven', icon: Receipt },
   { id: 'autos', label: "Auto's", icon: Car },
   { id: 'import', label: 'Import & Back-up', icon: FileSpreadsheet },
@@ -60,6 +65,8 @@ function WorkspaceShell() {
   } = useFinance();
   const [section, setSection] = useState<AppSection>('dashboard');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [aiDrawerOpen, setAiDrawerOpen] = useState(false);
+  const [aiFollowUpPrompt, setAiFollowUpPrompt] = useState<string | null>(null);
 
   // Password change modal (standalone local accounts)
   const [pwdModalOpen, setPwdModalOpen] = useState(false);
@@ -352,10 +359,18 @@ function WorkspaceShell() {
             </div>
           ) : (
             <>
+              <AiContextInsightCard
+                activeSection={section}
+                onAskFollowUp={(prompt) => {
+                  setAiFollowUpPrompt(prompt);
+                  setAiDrawerOpen(true);
+                }}
+              />
               {section === 'dashboard' && <DashboardView onNavigate={setSection} />}
               {section === 'inkomsten' && <IncomesView />}
               {section === 'vastgoed' && <PropertiesView />}
-              {section === 'sparen' && <SavingsView />}
+              {section === 'sparen' && <SavingsView onNavigate={setSection} />}
+              {section === 'beleggen' && <InvestmentsView />}
               {section === 'uitgaven' && <ExpensesView />}
               {section === 'autos' && <VehiclesView />}
               {section === 'import' && <ImportView />}
@@ -436,12 +451,22 @@ function WorkspaceShell() {
         </form>
       </Modal>
 
+      {/* AI Financial Assistant (works in both Firebase & Standalone modes) */}
+      <AiAssistantDrawer
+        activeSection={section}
+        onNavigate={setSection}
+        externalOpen={aiDrawerOpen}
+        onExternalOpenChange={setAiDrawerOpen}
+        externalPrompt={aiFollowUpPrompt}
+        onExternalPromptHandled={() => setAiFollowUpPrompt(null)}
+      />
+
       {/* Transient Toast Feedback */}
       {toastMessage && (
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-5 right-5 z-50 px-4 py-2.5 bg-slate-900 text-white text-xs font-medium rounded-lg shadow-lg"
+          className="fixed bottom-20 right-5 z-50 px-4 py-2.5 bg-slate-900 text-white text-xs font-medium rounded-lg shadow-lg"
         >
           {toastMessage}
         </div>

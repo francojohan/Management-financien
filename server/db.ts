@@ -155,6 +155,13 @@ function initAccountSchema(db: DatabaseSync): void {
       last_price REAL NOT NULL DEFAULT 0,
       price_currency TEXT NOT NULL DEFAULT '',
       last_price_updated_at TEXT NOT NULL DEFAULT '',
+      isin TEXT NOT NULL DEFAULT '',
+      cost_basis REAL NOT NULL DEFAULT 0,
+      expected_return_pct REAL NOT NULL DEFAULT 0,
+      volatility_pct REAL NOT NULL DEFAULT 0,
+      dividend_yield_pct REAL NOT NULL DEFAULT 0,
+      ter_pct REAL NOT NULL DEFAULT 0,
+      asset_class TEXT NOT NULL DEFAULT '',
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
@@ -244,6 +251,27 @@ function initAccountSchema(db: DatabaseSync): void {
   }
   if (!spCols.has('last_price_updated_at')) {
     db.exec("ALTER TABLE savings_products ADD COLUMN last_price_updated_at TEXT NOT NULL DEFAULT ''");
+  }
+  if (!spCols.has('isin')) {
+    db.exec("ALTER TABLE savings_products ADD COLUMN isin TEXT NOT NULL DEFAULT ''");
+  }
+  if (!spCols.has('cost_basis')) {
+    db.exec('ALTER TABLE savings_products ADD COLUMN cost_basis REAL NOT NULL DEFAULT 0');
+  }
+  if (!spCols.has('expected_return_pct')) {
+    db.exec('ALTER TABLE savings_products ADD COLUMN expected_return_pct REAL NOT NULL DEFAULT 0');
+  }
+  if (!spCols.has('volatility_pct')) {
+    db.exec('ALTER TABLE savings_products ADD COLUMN volatility_pct REAL NOT NULL DEFAULT 0');
+  }
+  if (!spCols.has('dividend_yield_pct')) {
+    db.exec('ALTER TABLE savings_products ADD COLUMN dividend_yield_pct REAL NOT NULL DEFAULT 0');
+  }
+  if (!spCols.has('ter_pct')) {
+    db.exec('ALTER TABLE savings_products ADD COLUMN ter_pct REAL NOT NULL DEFAULT 0');
+  }
+  if (!spCols.has('asset_class')) {
+    db.exec("ALTER TABLE savings_products ADD COLUMN asset_class TEXT NOT NULL DEFAULT ''");
   }
 }
 

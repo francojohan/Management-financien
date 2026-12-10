@@ -4,7 +4,7 @@ FROM node:22-slim AS builder
 WORKDIR /app
 
 COPY package.json package-lock.json* ./
-RUN npm ci
+RUN if [ -f package-lock.json ]; then npm ci; else npm install --no-audit --no-fund; fi
 
 COPY index.html tsconfig.json vite.config.ts ./
 COPY src ./src
@@ -18,7 +18,7 @@ FROM node:22-slim AS runtime
 WORKDIR /app
 
 COPY package.json package-lock.json* ./
-RUN npm ci --omit=dev
+RUN if [ -f package-lock.json ]; then npm ci --omit=dev; else npm install --omit=dev --no-audit --no-fund; fi
 
 COPY --from=builder /app/dist ./dist
 COPY server.ts ./server.ts

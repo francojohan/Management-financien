@@ -25,6 +25,16 @@ export type SavingsProductType =
   | 'belegging'
   | 'overig';
 
+export type InvestmentAssetClass =
+  | 'etf'
+  | 'etc'
+  | 'aandeel'
+  | 'obligatie'
+  | 'fonds'
+  | 'cash'
+  | 'crypto'
+  | '';
+
 export type SavingsReturnType = 'kwartaalrendement' | 'jaarafrekening' | 'storting' | 'opname';
 
 export type ExpenseCategory =
@@ -46,6 +56,7 @@ export type AppSection =
   | 'inkomsten'
   | 'vastgoed'
   | 'sparen'
+  | 'beleggen'
   | 'uitgaven'
   | 'autos'
   | 'import';
@@ -121,6 +132,46 @@ export interface SavingsProduct {
   lastPrice?: number;
   priceCurrency?: string;
   lastPriceUpdatedAt?: string;
+  isin?: string;
+  costBasis?: number;
+  expectedReturnPct?: number;
+  volatilityPct?: number;
+  dividendYieldPct?: number;
+  terPct?: number;
+  assetClass?: InvestmentAssetClass;
+}
+
+export interface MarketSearchResult {
+  symbol: string;
+  shortName: string;
+  exchange: string;
+  quoteType: string;
+  currency?: string;
+}
+
+export interface MarketHistoryPoint {
+  date: string; // YYYY-MM
+  close: number;
+  closeEur: number;
+}
+
+export interface MarketHistoryMetrics {
+  symbol: string;
+  shortName: string;
+  currency: string;
+  exchange: string;
+  currentPrice: number;
+  currentPriceEur: number;
+  fxRateToEur: number;
+  return1YPct: number | null;
+  cagr3YPct: number | null;
+  cagr5YPct: number | null;
+  cagr10YPct: number | null;
+  cagrMaxPct: number | null;
+  yearsAvailable: number;
+  volatilityPct: number | null;
+  maxDrawdownPct: number | null;
+  points: MarketHistoryPoint[];
 }
 
 export interface MarketQuote {
@@ -238,8 +289,18 @@ export const SAVINGS_TYPE_LABELS: Record<SavingsProductType, string> = {
   spaarboekje: 'Spaarboekje',
   termijnrekening: 'Termijnrekening',
   pensioensparen: 'Pensioensparen',
-  belegging: 'Belegging / Fonds',
+  belegging: 'Belegging / Portefeuille',
   overig: 'Overig spaarproduct',
+};
+
+export const ASSET_CLASS_LABELS: Record<Exclude<InvestmentAssetClass, ''>, string> = {
+  etf: 'ETF / Tracker',
+  etc: 'ETC / Grondstoffen',
+  aandeel: 'Individueel aandeel',
+  obligatie: 'Obligatie / Vastrentend',
+  fonds: 'Beleggingsfonds',
+  cash: 'Beurs-cash / Geldmarkt',
+  crypto: 'Crypto / Alternatief',
 };
 
 export const SAVINGS_RETURN_LABELS: Record<SavingsReturnType, string> = {
@@ -290,5 +351,6 @@ export const FIELD_LIMITS = {
   institution: 100,
   licensePlate: 30,
   ticker: 20,
+  isin: 16,
   notes: 300,
 } as const;

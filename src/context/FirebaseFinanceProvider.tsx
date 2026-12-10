@@ -719,6 +719,16 @@ export default function FirebaseFinanceProvider({
   };
 
   // --- SAVINGS PRODUCTS & RETURNS ---
+  const VALID_ASSET_CLASSES = new Set([
+    'etf',
+    'etc',
+    'aandeel',
+    'obligatie',
+    'fonds',
+    'cash',
+    'crypto',
+  ]);
+
   const sanitizeInvestmentFields = (input: {
     productType?: unknown;
     ticker?: unknown;
@@ -726,6 +736,13 @@ export default function FirebaseFinanceProvider({
     lastPrice?: unknown;
     priceCurrency?: unknown;
     lastPriceUpdatedAt?: unknown;
+    isin?: unknown;
+    costBasis?: unknown;
+    expectedReturnPct?: unknown;
+    volatilityPct?: unknown;
+    dividendYieldPct?: unknown;
+    terPct?: unknown;
+    assetClass?: unknown;
   }) => {
     if (input.productType !== 'belegging') {
       return {
@@ -734,6 +751,13 @@ export default function FirebaseFinanceProvider({
         lastPrice: 0,
         priceCurrency: '',
         lastPriceUpdatedAt: '',
+        isin: '',
+        costBasis: 0,
+        expectedReturnPct: 0,
+        volatilityPct: 0,
+        dividendYieldPct: 0,
+        terPct: 0,
+        assetClass: '',
       };
     }
     const rawTicker = typeof input.ticker === 'string' ? input.ticker.trim().toUpperCase().slice(0, FIELD_LIMITS.ticker) : '';
@@ -754,7 +778,45 @@ export default function FirebaseFinanceProvider({
       typeof input.lastPriceUpdatedAt === 'string'
         ? sanitizeString(input.lastPriceUpdatedAt, 40)
         : '';
-    return { ticker, shares, lastPrice, priceCurrency, lastPriceUpdatedAt };
+    const rawIsin = typeof input.isin === 'string' ? input.isin.trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, FIELD_LIMITS.isin) : '';
+    const isin = /^[A-Z]{2}[A-Z0-9]{10}$/.test(rawIsin) ? rawIsin : '';
+    const rawCostBasis = Number(input.costBasis);
+    const costBasis = Number.isFinite(rawCostBasis) && rawCostBasis >= 0
+      ? Math.min(100000000, Math.round(rawCostBasis * 100) / 100)
+      : 0;
+    const rawExpRet = Number(input.expectedReturnPct);
+    const expectedReturnPct = Number.isFinite(rawExpRet)
+      ? Math.max(-50, Math.min(100, Math.round(rawExpRet * 100) / 100))
+      : 0;
+    const rawVol = Number(input.volatilityPct);
+    const volatilityPct = Number.isFinite(rawVol) && rawVol >= 0
+      ? Math.min(150, Math.round(rawVol * 100) / 100)
+      : 0;
+    const rawDiv = Number(input.dividendYieldPct);
+    const dividendYieldPct = Number.isFinite(rawDiv) && rawDiv >= 0
+      ? Math.min(50, Math.round(rawDiv * 100) / 100)
+      : 0;
+    const rawTer = Number(input.terPct);
+    const terPct = Number.isFinite(rawTer) && rawTer >= 0
+      ? Math.min(20, Math.round(rawTer * 1000) / 1000)
+      : 0;
+    const rawAssetClass = typeof input.assetClass === 'string' ? input.assetClass.trim().toLowerCase() : '';
+    const assetClass = VALID_ASSET_CLASSES.has(rawAssetClass) ? rawAssetClass : '';
+
+    return {
+      ticker,
+      shares,
+      lastPrice,
+      priceCurrency,
+      lastPriceUpdatedAt,
+      isin,
+      costBasis,
+      expectedReturnPct,
+      volatilityPct,
+      dividendYieldPct,
+      terPct,
+      assetClass,
+    };
   };
 
   const addSavingsProduct = async (input: SavingsProductInput) => {
@@ -1394,6 +1456,13 @@ export default function FirebaseFinanceProvider({
             lastPrice: p.lastPrice,
             priceCurrency: p.priceCurrency,
             lastPriceUpdatedAt: p.lastPriceUpdatedAt,
+            isin: p.isin,
+            costBasis: p.costBasis,
+            expectedReturnPct: p.expectedReturnPct,
+            volatilityPct: p.volatilityPct,
+            dividendYieldPct: p.dividendYieldPct,
+            terPct: p.terPct,
+            assetClass: p.assetClass,
           }),
           createdAt: nowTs,
           updatedAt: nowTs,
@@ -1587,6 +1656,8 @@ export default function FirebaseFinanceProvider({
       signOut,
       initializeWorkspace,
       restoreBackupFromJSON,
+      refreshWorkspace: async () => {},
+      getAuthHeaders: () => ({}),
       addPerson,
       updatePerson,
       deletePerson,

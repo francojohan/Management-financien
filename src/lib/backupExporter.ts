@@ -1,5 +1,6 @@
 import * as XLSX from 'xlsx';
 import {
+  ASSET_CLASS_LABELS,
   EXPENSE_CATEGORY_LABELS,
   EXPENSE_FREQUENCY_LABELS,
   FREQUENCY_LABELS,
@@ -302,13 +303,19 @@ export function exportBackupToExcel(data: BackupSnapshotData): number {
     'Vastgoed',
   );
 
-  // 6. Spaarproducten
+  // 6. Spaarproducten & Beleggingen
   const savProdHeaders = [
     'Naam',
     'Instelling',
     'Type',
+    'Activaklasse',
+    'ISIN',
     'Ticker',
     'Aantal stuks',
+    'Aankoopwaarde (GAK)',
+    'CAGR (%)',
+    'Volatiliteit (%)',
+    'TER (%)',
     'Startdatum',
     'Beginsaldo',
     'Huidig saldo',
@@ -318,8 +325,17 @@ export function exportBackupToExcel(data: BackupSnapshotData): number {
     Naam: p.name,
     Instelling: p.institution,
     Type: SAVINGS_TYPE_LABELS[p.productType] || p.productType,
+    Activaklasse:
+      p.productType === 'belegging' && p.assetClass
+        ? ASSET_CLASS_LABELS[p.assetClass] || p.assetClass
+        : '',
+    ISIN: p.productType === 'belegging' ? p.isin || '' : '',
     Ticker: p.productType === 'belegging' ? p.ticker || '' : '',
     'Aantal stuks': p.productType === 'belegging' && p.shares ? p.shares : '',
+    'Aankoopwaarde (GAK)': p.productType === 'belegging' && p.costBasis ? p.costBasis : '',
+    'CAGR (%)': p.productType === 'belegging' && p.expectedReturnPct ? p.expectedReturnPct : '',
+    'Volatiliteit (%)': p.productType === 'belegging' && p.volatilityPct ? p.volatilityPct : '',
+    'TER (%)': p.productType === 'belegging' && p.terPct ? p.terPct : '',
     Startdatum: p.startDate,
     Beginsaldo: p.initialBalance,
     'Huidig saldo': p.currentBalance,
@@ -327,7 +343,9 @@ export function exportBackupToExcel(data: BackupSnapshotData): number {
   }));
   XLSX.utils.book_append_sheet(
     wb,
-    buildSheetWithHeaders(savProdHeaders, savProdRows, [28, 22, 20, 14, 14, 14, 15, 15, 32]),
+    buildSheetWithHeaders(savProdHeaders, savProdRows, [
+      28, 22, 18, 16, 16, 14, 14, 18, 12, 14, 10, 14, 15, 15, 32,
+    ]),
     'Spaarproducten',
   );
 

@@ -155,7 +155,7 @@ service cloud.firestore {
 
     function isValidSavingsProduct(data, userId) {
       return data.keys().hasAll(['ownerId', 'name', 'institution', 'productType', 'initialBalance', 'currentBalance', 'startDate', 'notes', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['ownerId', 'name', 'institution', 'productType', 'initialBalance', 'currentBalance', 'startDate', 'notes', 'ticker', 'shares', 'lastPrice', 'priceCurrency', 'lastPriceUpdatedAt', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'name', 'institution', 'productType', 'initialBalance', 'currentBalance', 'startDate', 'notes', 'ticker', 'shares', 'lastPrice', 'priceCurrency', 'lastPriceUpdatedAt', 'isin', 'costBasis', 'expectedReturnPct', 'volatilityPct', 'dividendYieldPct', 'terPct', 'assetClass', 'createdAt', 'updatedAt'])
         && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
         && data.institution is string && data.institution.size() <= 100
@@ -169,6 +169,13 @@ service cloud.firestore {
         && (!('lastPrice' in data) || (data.lastPrice is number && data.lastPrice >= 0 && data.lastPrice <= 100000000))
         && (!('priceCurrency' in data) || (data.priceCurrency is string && data.priceCurrency.size() <= 10))
         && (!('lastPriceUpdatedAt' in data) || (data.lastPriceUpdatedAt is string && data.lastPriceUpdatedAt.size() <= 40))
+        && (!('isin' in data) || (data.isin is string && data.isin.size() <= 16 && (data.isin == '' || data.isin.matches('^[A-Z]{2}[A-Z0-9]{10}$'))))
+        && (!('costBasis' in data) || (data.costBasis is number && data.costBasis >= 0 && data.costBasis <= 100000000))
+        && (!('expectedReturnPct' in data) || (data.expectedReturnPct is number && data.expectedReturnPct >= -50 && data.expectedReturnPct <= 100))
+        && (!('volatilityPct' in data) || (data.volatilityPct is number && data.volatilityPct >= 0 && data.volatilityPct <= 150))
+        && (!('dividendYieldPct' in data) || (data.dividendYieldPct is number && data.dividendYieldPct >= 0 && data.dividendYieldPct <= 50))
+        && (!('terPct' in data) || (data.terPct is number && data.terPct >= 0 && data.terPct <= 20))
+        && (!('assetClass' in data) || (data.assetClass is string && data.assetClass.size() <= 20 && data.assetClass in ['etf', 'etc', 'aandeel', 'obligatie', 'fonds', 'cash', 'crypto', '']))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -353,7 +360,7 @@ service cloud.firestore {
           && isValidId(userId) && isValidId(productId)
           && isValidSavingsProduct(incoming(), userId)
           && isImmutableMetaPreserved()
-          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'institution', 'productType', 'initialBalance', 'currentBalance', 'startDate', 'notes', 'ticker', 'shares', 'lastPrice', 'priceCurrency', 'lastPriceUpdatedAt', 'updatedAt']);
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'institution', 'productType', 'initialBalance', 'currentBalance', 'startDate', 'notes', 'ticker', 'shares', 'lastPrice', 'priceCurrency', 'lastPriceUpdatedAt', 'isin', 'costBasis', 'expectedReturnPct', 'volatilityPct', 'dividendYieldPct', 'terPct', 'assetClass', 'updatedAt']);
         allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(productId) && existing().ownerId == request.auth.uid;
       }
 

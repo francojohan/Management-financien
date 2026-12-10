@@ -102,6 +102,13 @@
         "lastPrice": { "type": "number" },
         "priceCurrency": { "type": "string", "maxLength": 10 },
         "lastPriceUpdatedAt": { "type": "string", "maxLength": 40 },
+        "isin": { "type": "string", "maxLength": 16 },
+        "costBasis": { "type": "number" },
+        "expectedReturnPct": { "type": "number" },
+        "volatilityPct": { "type": "number" },
+        "dividendYieldPct": { "type": "number" },
+        "terPct": { "type": "number" },
+        "assetClass": { "type": "string", "enum": ["etf", "etc", "aandeel", "obligatie", "fonds", "cash", "crypto", ""] },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

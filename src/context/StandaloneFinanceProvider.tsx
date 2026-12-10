@@ -170,6 +170,16 @@ export function StandaloneFinanceProvider({
     [apiRequest, applyWorkspace],
   );
 
+  const refreshWorkspace = useCallback(async () => {
+    if (!sessionToken) return;
+    const ws = await apiRequest<WorkspaceResponse>('/api/workspace', { method: 'GET' }, sessionToken);
+    applyWorkspace(ws);
+  }, [sessionToken, apiRequest, applyWorkspace]);
+
+  const getAuthHeaders = useCallback((): Record<string, string> => {
+    return sessionToken ? { Authorization: `Bearer ${sessionToken}` } : {};
+  }, [sessionToken]);
+
   const loginWithPassword = useCallback(
     async (username: string, password: string) => {
       const res = await apiRequest<{
@@ -357,6 +367,8 @@ export function StandaloneFinanceProvider({
       signOut,
       initializeWorkspace,
       restoreBackupFromJSON,
+      refreshWorkspace,
+      getAuthHeaders,
       // Persons
       addPerson: (input: PersonInput) => mutateAdd('persons', input, 'Persoon toegevoegd'),
       updatePerson: (id: string, input: PersonInput) =>
@@ -457,6 +469,8 @@ export function StandaloneFinanceProvider({
       signOut,
       initializeWorkspace,
       restoreBackupFromJSON,
+      refreshWorkspace,
+      getAuthHeaders,
       mutateAdd,
       mutateUpdate,
       mutateDelete,
