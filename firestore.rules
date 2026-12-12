@@ -129,7 +129,7 @@ service cloud.firestore {
         && isOptionalId(data.personId)
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
         && isValidIncomeCategory(data.category)
-        && data.defaultAmount is number && data.defaultAmount >= 0 && data.defaultAmount <= 10000000
+        && data.defaultAmount is number && data.defaultAmount >= -10000000 && data.defaultAmount <= 10000000
         && data.frequency is string && data.frequency in ['maandelijks', 'driemaandelijks', 'jaarlijks', 'eenmalig']
         && data.active is bool
         && data.notes is string && data.notes.size() <= 300
@@ -146,7 +146,7 @@ service cloud.firestore {
         && isValidIncomeCategory(data.category)
         && isOptionalId(data.sourceId)
         && data.sourceName is string && data.sourceName.size() >= 1 && data.sourceName.size() <= 120
-        && data.amount is number && data.amount > 0 && data.amount <= 10000000
+        && data.amount is number && data.amount >= -10000000 && data.amount <= 10000000 && data.amount != 0
         && isValidDateStr(data.date)
         && data.notes is string && data.notes.size() <= 300
         && data.createdAt is timestamp

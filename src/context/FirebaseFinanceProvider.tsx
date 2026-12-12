@@ -585,7 +585,10 @@ export default function FirebaseFinanceProvider({
         personId: input.personId || '',
         name: sanitizeString(input.name, FIELD_LIMITS.name),
         category: input.category,
-        defaultAmount: Math.max(0, Number(input.defaultAmount) || 0),
+        defaultAmount: Math.min(
+          10000000,
+          Math.max(-10000000, Math.round((Number(input.defaultAmount) || 0) * 100) / 100),
+        ),
         frequency: input.frequency,
         active: Boolean(input.active),
         notes: sanitizeString(input.notes, FIELD_LIMITS.notes),
@@ -607,7 +610,10 @@ export default function FirebaseFinanceProvider({
         personId: input.personId || '',
         name: sanitizeString(input.name, FIELD_LIMITS.name),
         category: input.category,
-        defaultAmount: Math.max(0, Number(input.defaultAmount) || 0),
+        defaultAmount: Math.min(
+          10000000,
+          Math.max(-10000000, Math.round((Number(input.defaultAmount) || 0) * 100) / 100),
+        ),
         frequency: input.frequency,
         active: Boolean(input.active),
         notes: sanitizeString(input.notes, FIELD_LIMITS.notes),
@@ -633,6 +639,11 @@ export default function FirebaseFinanceProvider({
   const addIncomeEntry = async (input: IncomeEntryInput) => {
     const currentUid = requireUid();
     await ensureUserProfile(currentUid);
+    const amount = Math.min(
+      10000000,
+      Math.max(-10000000, Math.round((Number(input.amount) || 0) * 100) / 100),
+    );
+    if (amount === 0) return;
     const id = makeId('inc');
     const path = `users/${currentUid}/incomeEntries/${id}`;
     try {
@@ -643,13 +654,13 @@ export default function FirebaseFinanceProvider({
         category: input.category || (input.propertyId ? 'huur' : 'diverse'),
         sourceId: input.sourceId || '',
         sourceName: sanitizeString(input.sourceName, FIELD_LIMITS.name),
-        amount: Math.max(0.01, Math.round((Number(input.amount) || 0) * 100) / 100),
+        amount,
         date: sanitizeDate(input.date),
         notes: sanitizeString(input.notes, FIELD_LIMITS.notes),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
-      showToast('Inkomst geboekt.');
+      showToast(amount < 0 ? 'Negatieve inkomst / correctie geboekt.' : 'Inkomst geboekt.');
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, path);
     }
@@ -657,6 +668,11 @@ export default function FirebaseFinanceProvider({
 
   const updateIncomeEntry = async (id: string, input: IncomeEntryInput) => {
     const currentUid = requireUid();
+    const amount = Math.min(
+      10000000,
+      Math.max(-10000000, Math.round((Number(input.amount) || 0) * 100) / 100),
+    );
+    if (amount === 0) return;
     const path = `users/${currentUid}/incomeEntries/${id}`;
     try {
       await updateDoc(doc(db, path), {
@@ -665,7 +681,7 @@ export default function FirebaseFinanceProvider({
         category: input.category || (input.propertyId ? 'huur' : 'diverse'),
         sourceId: input.sourceId || '',
         sourceName: sanitizeString(input.sourceName, FIELD_LIMITS.name),
-        amount: Math.max(0.01, Math.round((Number(input.amount) || 0) * 100) / 100),
+        amount,
         date: sanitizeDate(input.date),
         notes: sanitizeString(input.notes, FIELD_LIMITS.notes),
         updatedAt: serverTimestamp(),
@@ -678,12 +694,21 @@ export default function FirebaseFinanceProvider({
 
   const bookMultipleIncomeEntries = async (entries: IncomeEntryInput[]) => {
     const currentUid = requireUid();
-    if (entries.length === 0) return;
+    const validEntries = entries
+      .map((item) => ({
+        item,
+        amount: Math.min(
+          10000000,
+          Math.max(-10000000, Math.round((Number(item.amount) || 0) * 100) / 100),
+        ),
+      }))
+      .filter(({ amount }) => amount !== 0);
+    if (validEntries.length === 0) return;
     await ensureUserProfile(currentUid);
     const batch = writeBatch(db);
     const nowTs = serverTimestamp();
     const basePath = `users/${currentUid}/incomeEntries`;
-    for (const item of entries) {
+    for (const { item, amount } of validEntries) {
       const id = makeId('inc');
       batch.set(doc(db, basePath, id), {
         ownerId: currentUid,
@@ -692,7 +717,7 @@ export default function FirebaseFinanceProvider({
         category: item.category || (item.propertyId ? 'huur' : 'diverse'),
         sourceId: item.sourceId || '',
         sourceName: sanitizeString(item.sourceName, FIELD_LIMITS.name),
-        amount: Math.max(0.01, Math.round((Number(item.amount) || 0) * 100) / 100),
+        amount,
         date: sanitizeDate(item.date),
         notes: sanitizeString(item.notes, FIELD_LIMITS.notes),
         createdAt: nowTs,
@@ -701,7 +726,7 @@ export default function FirebaseFinanceProvider({
     }
     try {
       await batch.commit();
-      showToast(`${entries.length} periodieke inkomsten geboekt.`);
+      showToast(`${validEntries.length} periodieke inkomsten geboekt.`);
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, basePath);
     }
@@ -1225,8 +1250,12 @@ export default function FirebaseFinanceProvider({
 
   const importIncomeEntries = async (entries: IncomeEntryInput[]) => {
     const currentUid = requireUid();
+    const valid = entries.filter((item) => {
+      const amt = Math.round((Number(item.amount) || 0) * 100) / 100;
+      return Number.isFinite(amt) && amt !== 0;
+    });
     await commitChunks(
-      entries,
+      valid,
       `users/${currentUid}/incomeEntries`,
       (item, nowTs) => ({
         id: makeId('inc'),
@@ -1237,7 +1266,10 @@ export default function FirebaseFinanceProvider({
           category: item.category || (item.propertyId ? 'huur' : 'diverse'),
           sourceId: item.sourceId || '',
           sourceName: sanitizeString(item.sourceName, FIELD_LIMITS.name),
-          amount: Math.max(0.01, Math.round((Number(item.amount) || 0) * 100) / 100),
+          amount: Math.min(
+            10000000,
+            Math.max(-10000000, Math.round((Number(item.amount) || 0) * 100) / 100),
+          ),
           date: sanitizeDate(item.date),
           notes: sanitizeString(item.notes, FIELD_LIMITS.notes),
           createdAt: nowTs,
@@ -1500,7 +1532,10 @@ export default function FirebaseFinanceProvider({
           personId: typeof s.personId === 'string' ? s.personId : '',
           name,
           category: (s.category as IncomeCategory) || 'diverse',
-          defaultAmount: Math.max(0, Number(s.defaultAmount) || 0),
+          defaultAmount: Math.min(
+            10000000,
+            Math.max(-10000000, Math.round((Number(s.defaultAmount) || 0) * 100) / 100),
+          ),
           frequency: (s.frequency as Frequency) || 'maandelijks',
           active: s.active !== false,
           notes: sanitizeString(String(s.notes || ''), FIELD_LIMITS.notes),
@@ -1512,8 +1547,11 @@ export default function FirebaseFinanceProvider({
 
     await writeCollection('incomeEntries', payload.incomeEntries, (e) => {
       const sourceName = sanitizeString(String(e.sourceName || ''), FIELD_LIMITS.name);
-      const amount = Number(e.amount) || 0;
-      if (!sourceName || amount <= 0) return null;
+      const amount = Math.min(
+        10000000,
+        Math.max(-10000000, Math.round((Number(e.amount) || 0) * 100) / 100),
+      );
+      if (!sourceName || amount === 0) return null;
       return {
         id: typeof e.id === 'string' && e.id ? e.id : makeId('inc'),
         data: {
@@ -1523,7 +1561,7 @@ export default function FirebaseFinanceProvider({
           category: (e.category as IncomeCategory) || (e.propertyId ? 'huur' : 'diverse'),
           sourceId: typeof e.sourceId === 'string' ? e.sourceId : '',
           sourceName,
-          amount: Math.round(amount * 100) / 100,
+          amount,
           date: sanitizeDate(String(e.date || getTodayISO())),
           notes: sanitizeString(String(e.notes || ''), FIELD_LIMITS.notes),
           createdAt: nowTs,

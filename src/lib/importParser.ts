@@ -636,15 +636,6 @@ export function validateIncomeRows(
         summary: `${date} · ${sourceName}`,
       };
     }
-    if (amount < 0) {
-      return {
-        rowNumber,
-        valid: false,
-        status: 'invalid',
-        error: 'Bedrag moet groter zijn dan 0',
-        summary: `${date} · ${sourceName}`,
-      };
-    }
 
     const persName = personId
       ? ctx.persons.find((p) => p.id === personId)?.name || personId

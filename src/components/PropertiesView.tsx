@@ -78,6 +78,7 @@ export function PropertiesView() {
   const [sourceModalOpen, setSourceModalOpen] = useState(false);
   const [editingSource, setEditingSource] = useState<IncomeSource | null>(null);
   const [sourceForm, setSourceForm] = useState<IncomeSourceInput>(EMPTY_SOURCE);
+  const [sourceDefaultAmountStr, setSourceDefaultAmountStr] = useState<string>('');
 
   // Entry modal
   const [entryModalOpen, setEntryModalOpen] = useState(false);
@@ -92,6 +93,7 @@ export function PropertiesView() {
     date: getTodayISO(),
     notes: '',
   });
+  const [entryAmountStr, setEntryAmountStr] = useState<string>('');
 
   const [submitting, setSubmitting] = useState(false);
 
@@ -171,6 +173,7 @@ export function PropertiesView() {
       propertyId ||
       (selectedPropertyId !== 'ALL' ? selectedPropertyId : properties[0]?.id || '');
     setSourceForm({ ...EMPTY_SOURCE, propertyId: defaultPropId });
+    setSourceDefaultAmountStr('');
     setSourceModalOpen(true);
   };
 
@@ -186,18 +189,24 @@ export function PropertiesView() {
       active: src.active,
       notes: src.notes,
     });
+    setSourceDefaultAmountStr(String(src.defaultAmount));
     setSourceModalOpen(true);
   };
 
   const handleSaveSource = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!sourceForm.propertyId || !sourceForm.name.trim()) return;
+    const parsedDefault = Number(sourceDefaultAmountStr.replace(',', '.'));
+    const payload: IncomeSourceInput = {
+      ...sourceForm,
+      defaultAmount: Number.isFinite(parsedDefault) ? parsedDefault : 0,
+    };
     setSubmitting(true);
     try {
       if (editingSource) {
-        await updateIncomeSource(editingSource.id, sourceForm);
+        await updateIncomeSource(editingSource.id, payload);
       } else {
-        await addIncomeSource(sourceForm);
+        await addIncomeSource(payload);
       }
       setSourceModalOpen(false);
     } finally {
@@ -219,6 +228,7 @@ export function PropertiesView() {
         date: getTodayISO(),
         notes: '',
       });
+      setEntryAmountStr(source.defaultAmount !== 0 ? String(source.defaultAmount) : '');
     } else {
       const defaultPropId =
         selectedPropertyId !== 'ALL' ? selectedPropertyId : properties[0]?.id || '';
@@ -232,6 +242,7 @@ export function PropertiesView() {
         date: getTodayISO(),
         notes: '',
       });
+      setEntryAmountStr('');
     }
     setEntryModalOpen(true);
   };
@@ -248,18 +259,31 @@ export function PropertiesView() {
       date: entry.date,
       notes: entry.notes,
     });
+    setEntryAmountStr(String(entry.amount));
     setEntryModalOpen(true);
   };
 
   const handleSaveEntry = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!entryForm.propertyId || !entryForm.sourceName.trim() || entryForm.amount <= 0) return;
+    const parsedAmount = Number(entryAmountStr.replace(',', '.'));
+    if (
+      !entryForm.propertyId ||
+      !entryForm.sourceName.trim() ||
+      !Number.isFinite(parsedAmount) ||
+      parsedAmount === 0
+    ) {
+      return;
+    }
+    const payload: IncomeEntryInput = {
+      ...entryForm,
+      amount: parsedAmount,
+    };
     setSubmitting(true);
     try {
       if (editingEntry) {
-        await updateIncomeEntry(editingEntry.id, entryForm);
+        await updateIncomeEntry(editingEntry.id, payload);
       } else {
-        await addIncomeEntry(entryForm);
+        await addIncomeEntry(payload);
       }
       setEntryModalOpen(false);
     } finally {
@@ -572,7 +596,11 @@ export function PropertiesView() {
             <h3 className="text-base font-semibold text-slate-900">Geboekte inkomsten</h3>
             <p className="text-xs text-slate-500 mt-0.5">
               {filteredEntries.length} boekingen · Totaal:{' '}
-              <span className="font-num font-semibold text-emerald-700">
+              <span
+                className={`font-num font-semibold ${
+                  filteredIncomeTotal < 0 ? 'text-rose-700' : 'text-emerald-700'
+                }`}
+              >
                 {formatEUR(filteredIncomeTotal)}
               </span>
             </p>
@@ -610,8 +638,12 @@ export function PropertiesView() {
                         <p className="text-xs text-slate-500 mt-0.5">{entry.notes}</p>
                       )}
                     </td>
-                    <td className="py-3 px-4 text-right font-num font-semibold text-emerald-700 whitespace-nowrap">
-                      +{formatEUR(entry.amount)}
+                    <td
+                      className={`py-3 px-4 text-right font-num font-semibold whitespace-nowrap ${
+                        entry.amount < 0 ? 'text-rose-700' : 'text-emerald-700'
+                      }`}
+                    >
+                      {entry.amount >= 0 ? `+${formatEUR(entry.amount)}` : formatEUR(entry.amount)}
                     </td>
                     <td className="py-3 px-6 text-right whitespace-nowrap">
                       <div className="inline-flex items-center gap-1">
@@ -832,17 +864,16 @@ export function PropertiesView() {
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">
-                Standaardbedrag (€) *
+                Standaardbedrag (€) *{' '}
+                <span className="font-normal text-slate-500">(negatief toegestaan)</span>
               </label>
               <input
                 type="number"
                 required
-                min="0"
                 step="0.01"
-                value={sourceForm.defaultAmount}
-                onChange={(e) =>
-                  setSourceForm({ ...sourceForm, defaultAmount: Number(e.target.value) || 0 })
-                }
+                value={sourceDefaultAmountStr}
+                onChange={(e) => setSourceDefaultAmountStr(e.target.value)}
+                placeholder="Bijv. 950,00 of -120,00"
                 className="w-full px-3 py-2 text-sm font-num border border-slate-300 rounded-lg"
               />
             </div>
@@ -991,16 +1022,17 @@ export function PropertiesView() {
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Bedrag (€) *</label>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Bedrag (€) *{' '}
+                <span className="font-normal text-slate-500">(negatief = correctie)</span>
+              </label>
               <input
                 type="number"
                 required
-                min="0.01"
                 step="0.01"
-                value={entryForm.amount || ''}
-                onChange={(e) =>
-                  setEntryForm({ ...entryForm, amount: Number(e.target.value) || 0 })
-                }
+                value={entryAmountStr}
+                onChange={(e) => setEntryAmountStr(e.target.value)}
+                placeholder="Bijv. 950,00 of -120,00"
                 className="w-full px-3 py-2 text-sm font-num border border-slate-300 rounded-lg"
               />
             </div>

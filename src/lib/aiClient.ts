@@ -474,7 +474,10 @@ async function executeFirebaseClientAction(
         personId: String(d.personId ?? existing?.personId ?? ''),
         name,
         category: pickEnum(d.category ?? existing?.category, VALID_INCOME_CATEGORIES, 'loon'),
-        defaultAmount: Math.max(0, pickNum(d.defaultAmount ?? existing?.defaultAmount, 0)),
+        defaultAmount: Math.min(
+          10000000,
+          Math.max(-10000000, Math.round(pickNum(d.defaultAmount ?? existing?.defaultAmount, 0) * 100) / 100),
+        ),
         frequency: pickEnum(d.frequency ?? existing?.frequency, VALID_FREQUENCIES, 'maandelijks'),
         active: d.active === undefined ? (existing?.active ?? true) : Boolean(d.active),
         notes: sanitizeString(String(d.notes ?? existing?.notes ?? ''), 300),
@@ -487,9 +490,12 @@ async function executeFirebaseClientAction(
         String(d.sourceName ?? d.name ?? existing?.sourceName ?? ''),
         120,
       );
-      const amount = pickNum(d.amount ?? existing?.amount, 0);
-      if (!sourceName || amount <= 0) {
-        throw new Error('Bronnaam en positief bedrag zijn verplicht voor een inkomst.');
+      const amount = Math.min(
+        10000000,
+        Math.max(-10000000, Math.round(pickNum(d.amount ?? existing?.amount, 0) * 100) / 100),
+      );
+      if (!sourceName || amount === 0) {
+        throw new Error('Bronnaam en bedrag ongelijk aan 0 zijn verplicht voor een inkomst.');
       }
       const input = {
         propertyId: String(d.propertyId ?? existing?.propertyId ?? ''),

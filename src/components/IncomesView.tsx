@@ -89,6 +89,7 @@ export function IncomesView() {
   const [sourceModalOpen, setSourceModalOpen] = useState(false);
   const [editingSource, setEditingSource] = useState<IncomeSource | null>(null);
   const [sourceForm, setSourceForm] = useState<IncomeSourceInput>(EMPTY_SOURCE);
+  const [sourceDefaultAmountStr, setSourceDefaultAmountStr] = useState<string>('');
 
   // Direct entry modal (create or edit)
   const [entryModalOpen, setEntryModalOpen] = useState(false);
@@ -103,6 +104,7 @@ export function IncomesView() {
     date: getTodayISO(),
     notes: '',
   });
+  const [entryAmountStr, setEntryAmountStr] = useState<string>('');
   const [submitting, setSubmitting] = useState(false);
 
   const personMap = useMemo(() => {
@@ -279,6 +281,7 @@ export function IncomesView() {
       frequency: preset ? preset.frequency : 'maandelijks',
       propertyId: scopeFilter === 'VASTGOED' ? properties[0]?.id || '' : '',
     });
+    setSourceDefaultAmountStr('');
     setSourceModalOpen(true);
   };
 
@@ -294,18 +297,24 @@ export function IncomesView() {
       active: src.active,
       notes: src.notes,
     });
+    setSourceDefaultAmountStr(String(src.defaultAmount));
     setSourceModalOpen(true);
   };
 
   const handleSaveSource = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!sourceForm.name.trim()) return;
+    const parsedDefault = Number(sourceDefaultAmountStr.replace(',', '.'));
+    const payload: IncomeSourceInput = {
+      ...sourceForm,
+      defaultAmount: Number.isFinite(parsedDefault) ? parsedDefault : 0,
+    };
     setSubmitting(true);
     try {
       if (editingSource) {
-        await updateIncomeSource(editingSource.id, sourceForm);
+        await updateIncomeSource(editingSource.id, payload);
       } else {
-        await addIncomeSource(sourceForm);
+        await addIncomeSource(payload);
       }
       setSourceModalOpen(false);
     } finally {
@@ -319,16 +328,18 @@ export function IncomesView() {
     if (source) {
       const raw = customAmounts[source.id];
       const amt = raw !== undefined && raw !== '' ? Number(raw) : source.defaultAmount;
+      const resolvedAmt = Number.isFinite(amt) && amt !== 0 ? amt : source.defaultAmount;
       setEntryForm({
         propertyId: source.propertyId || '',
         personId: source.personId || '',
         category: source.category,
         sourceId: source.id,
         sourceName: source.name,
-        amount: Number.isFinite(amt) && amt > 0 ? amt : source.defaultAmount,
+        amount: resolvedAmt,
         date: bookingDate,
         notes: '',
       });
+      setEntryAmountStr(resolvedAmt !== 0 ? String(resolvedAmt) : '');
     } else {
       const defaultPersonId =
         forPersonId !== undefined
@@ -346,6 +357,7 @@ export function IncomesView() {
         date: bookingDate,
         notes: '',
       });
+      setEntryAmountStr('');
     }
     setEntryModalOpen(true);
   };
@@ -362,18 +374,24 @@ export function IncomesView() {
       date: entry.date,
       notes: entry.notes,
     });
+    setEntryAmountStr(String(entry.amount));
     setEntryModalOpen(true);
   };
 
   const handleSaveEntry = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!entryForm.sourceName.trim() || entryForm.amount <= 0) return;
+    const parsedAmount = Number(entryAmountStr.replace(',', '.'));
+    if (!entryForm.sourceName.trim() || !Number.isFinite(parsedAmount) || parsedAmount === 0) return;
+    const payload: IncomeEntryInput = {
+      ...entryForm,
+      amount: parsedAmount,
+    };
     setSubmitting(true);
     try {
       if (editingEntry) {
-        await updateIncomeEntry(editingEntry.id, entryForm);
+        await updateIncomeEntry(editingEntry.id, payload);
       } else {
-        await addIncomeEntry(entryForm);
+        await addIncomeEntry(payload);
       }
       setEntryModalOpen(false);
     } finally {
@@ -384,7 +402,7 @@ export function IncomesView() {
   const handleQuickBookSource = async (src: IncomeSource) => {
     const raw = customAmounts[src.id];
     const amt = raw !== undefined && raw !== '' ? Number(raw) : src.defaultAmount;
-    if (!Number.isFinite(amt) || amt <= 0) {
+    if (!Number.isFinite(amt) || amt === 0) {
       openNewEntry(src);
       return;
     }
@@ -424,7 +442,7 @@ export function IncomesView() {
             notes: 'Maandelijkse batchboeking',
           };
         })
-        .filter((item) => Number.isFinite(item.amount) && item.amount > 0);
+        .filter((item) => Number.isFinite(item.amount) && item.amount !== 0);
       await bookMultipleIncomeEntries(entries);
     } finally {
       setBusyId(null);
@@ -446,6 +464,7 @@ export function IncomesView() {
       propertyId: found.propertyId || '',
       amount: found.defaultAmount,
     }));
+    setEntryAmountStr(found.defaultAmount !== 0 ? String(found.defaultAmount) : '');
   };
 
   return (
@@ -609,7 +628,11 @@ export function IncomesView() {
                     <span className="text-xs text-slate-500 block">
                       Inkomsten {currentYear}
                     </span>
-                    <span className="text-base font-semibold font-num text-emerald-700">
+                    <span
+                      className={`text-base font-semibold font-num ${
+                        personYtd < 0 ? 'text-rose-700' : 'text-emerald-700'
+                      }`}
+                    >
                       {formatEUR(personYtd)}
                     </span>
                   </div>
@@ -820,7 +843,6 @@ export function IncomesView() {
                         <input
                           type="number"
                           step="0.01"
-                          min="0"
                           value={valueStr}
                           onChange={(e) =>
                             setCustomAmounts((prev) => ({ ...prev, [src.id]: e.target.value }))
@@ -874,7 +896,11 @@ export function IncomesView() {
             <p className="text-xs text-slate-500 mt-0.5">
               {filteredEntries.length} {filteredEntries.length === 1 ? 'boeking' : 'boekingen'} ·
               Totaal:{' '}
-              <span className="font-num font-semibold text-emerald-700">
+              <span
+                className={`font-num font-semibold ${
+                  filteredTotal < 0 ? 'text-rose-700' : 'text-emerald-700'
+                }`}
+              >
                 {formatEUR(filteredTotal)}
               </span>
             </p>
@@ -961,8 +987,12 @@ export function IncomesView() {
                           {entry.notes ? ` · ${entry.notes}` : ''}
                         </p>
                       </td>
-                      <td className="py-3 px-4 text-right font-num font-semibold text-emerald-700 whitespace-nowrap">
-                        +{formatEUR(entry.amount)}
+                      <td
+                        className={`py-3 px-4 text-right font-num font-semibold whitespace-nowrap ${
+                          entry.amount < 0 ? 'text-rose-700' : 'text-emerald-700'
+                        }`}
+                      >
+                        {entry.amount >= 0 ? `+${formatEUR(entry.amount)}` : formatEUR(entry.amount)}
                       </td>
                       <td className="py-3 px-6 text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-1">
@@ -1125,17 +1155,16 @@ export function IncomesView() {
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">
-                Standaardbedrag (€) *
+                Standaardbedrag (€) *{' '}
+                <span className="font-normal text-slate-500">(negatief toegestaan)</span>
               </label>
               <input
                 type="number"
                 required
-                min="0"
                 step="0.01"
-                value={sourceForm.defaultAmount}
-                onChange={(e) =>
-                  setSourceForm({ ...sourceForm, defaultAmount: Number(e.target.value) || 0 })
-                }
+                value={sourceDefaultAmountStr}
+                onChange={(e) => setSourceDefaultAmountStr(e.target.value)}
+                placeholder="Bijv. 2400,00 of -150,00"
                 className="w-full px-3 py-2 text-sm font-num border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900/15"
               />
             </div>
@@ -1307,16 +1336,17 @@ export function IncomesView() {
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Bedrag (€) *</label>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Bedrag (€) *{' '}
+                <span className="font-normal text-slate-500">(negatief = correctie)</span>
+              </label>
               <input
                 type="number"
                 required
-                min="0.01"
                 step="0.01"
-                value={entryForm.amount || ''}
-                onChange={(e) =>
-                  setEntryForm({ ...entryForm, amount: Number(e.target.value) || 0 })
-                }
+                value={entryAmountStr}
+                onChange={(e) => setEntryAmountStr(e.target.value)}
+                placeholder="Bijv. 2400,00 of -150,00"
                 className="w-full px-3 py-2 text-sm font-num border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900/15"
               />
             </div>

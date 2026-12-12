@@ -1358,7 +1358,7 @@ async function startServer() {
                 cleanId(s?.personId),
                 name,
                 cleanEnum(s?.category, VALID_INCOME_CATEGORIES, 'diverse'),
-                cleanNum(s?.defaultAmount, 0, 0, 10000000),
+                cleanNum(s?.defaultAmount, 0, -10000000, 10000000),
                 cleanEnum(s?.frequency, VALID_FREQUENCIES, 'maandelijks'),
                 s?.active === false ? 0 : 1,
                 cleanStr(s?.notes, 300),
@@ -1375,8 +1375,8 @@ async function startServer() {
             );
             for (const e of data.incomeEntries) {
               const sourceName = cleanStr(e?.sourceName, 120);
-              const amount = cleanNum(e?.amount, 0, 0, 10000000);
-              if (!sourceName || amount <= 0) continue;
+              const amount = cleanNum(e?.amount, 0, -10000000, 10000000);
+              if (!sourceName || amount === 0) continue;
               stmt.run(
                 cleanId(e?.id) || makeId('inc'),
                 cleanId(e?.propertyId),
@@ -1620,7 +1620,7 @@ async function startServer() {
               cleanId(body.personId),
               name,
               cleanEnum(body.category, VALID_INCOME_CATEGORIES, 'diverse'),
-              cleanNum(body.defaultAmount, 0, 0, 10000000),
+              cleanNum(body.defaultAmount, 0, -10000000, 10000000),
               cleanEnum(body.frequency, VALID_FREQUENCIES, 'maandelijks'),
               body.active === false ? 0 : 1,
               cleanStr(body.notes, 300),
@@ -1631,8 +1631,8 @@ async function startServer() {
           }
           case 'incomeEntries': {
             const sourceName = cleanStr(body.sourceName, 120);
-            const amount = cleanNum(body.amount, 0, 0, 10000000);
-            if (!sourceName || amount <= 0) throw new Error('Omschrijving en positief bedrag zijn verplicht.');
+            const amount = cleanNum(body.amount, 0, -10000000, 10000000);
+            if (!sourceName || amount === 0) throw new Error('Omschrijving en bedrag ongelijk aan 0 zijn verplicht.');
             db.prepare(
               'INSERT INTO income_entries (id, property_id, person_id, category, source_id, source_name, amount, date, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
             ).run(
@@ -1867,7 +1867,7 @@ async function startServer() {
               cleanId(body.personId),
               name,
               cleanEnum(body.category, VALID_INCOME_CATEGORIES, 'diverse'),
-              cleanNum(body.defaultAmount, 0, 0, 10000000),
+              cleanNum(body.defaultAmount, 0, -10000000, 10000000),
               cleanEnum(body.frequency, VALID_FREQUENCIES, 'maandelijks'),
               body.active === false ? 0 : 1,
               cleanStr(body.notes, 300),
@@ -1878,8 +1878,8 @@ async function startServer() {
           }
           case 'incomeEntries': {
             const sourceName = cleanStr(body.sourceName, 120);
-            const amount = cleanNum(body.amount, 0, 0, 10000000);
-            if (!sourceName || amount <= 0) throw new Error('Omschrijving en positief bedrag zijn verplicht.');
+            const amount = cleanNum(body.amount, 0, -10000000, 10000000);
+            if (!sourceName || amount === 0) throw new Error('Omschrijving en bedrag ongelijk aan 0 zijn verplicht.');
             db.prepare(
               'UPDATE income_entries SET property_id = ?, person_id = ?, category = ?, source_id = ?, source_name = ?, amount = ?, date = ?, notes = ?, updated_at = ? WHERE id = ?',
             ).run(
@@ -2140,8 +2140,8 @@ async function startServer() {
             );
             for (const e of entries) {
               const sourceName = cleanStr(e?.sourceName, 120);
-              const amount = cleanNum(e?.amount, 0, 0, 10000000);
-              if (!sourceName || amount <= 0) continue;
+              const amount = cleanNum(e?.amount, 0, -10000000, 10000000);
+              if (!sourceName || amount === 0) continue;
               stmt.run(
                 makeId('inc'),
                 cleanId(e?.propertyId),
@@ -2426,7 +2426,7 @@ async function startServer() {
             ).run(
               name,
               cat,
-              cleanNum(d.defaultAmount, 0, 0, 10000000),
+              cleanNum(d.defaultAmount, 0, -10000000, 10000000),
               freq,
               active,
               cleanStr(d.notes, 300),
@@ -2442,7 +2442,7 @@ async function startServer() {
               cleanId(d.personId),
               name,
               cat,
-              cleanNum(d.defaultAmount, 0, 0, 10000000),
+              cleanNum(d.defaultAmount, 0, -10000000, 10000000),
               freq,
               active,
               cleanStr(d.notes, 300),
@@ -2452,8 +2452,8 @@ async function startServer() {
           }
         } else if (col === 'incomeEntries') {
           const sourceName = cleanStr(d.sourceName || d.name, 120) || 'Inkomst';
-          const amount = cleanNum(d.amount, 0, 0, 10000000);
-          if (amount <= 0) throw new Error('Positief bedrag is verplicht.');
+          const amount = cleanNum(d.amount, 0, -10000000, 10000000);
+          if (amount === 0) throw new Error('Bedrag ongelijk aan 0 is verplicht.');
           const cat = cleanEnum(d.category, VALID_INCOME_CATEGORIES, 'diverse');
           if (isUpdate) {
             db.prepare(

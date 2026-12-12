@@ -166,7 +166,7 @@ export function DashboardView({ onNavigate }: DashboardViewProps) {
     if (!src) return;
     const raw = customAmounts[src.id];
     const amt = raw !== undefined && raw !== '' ? Number(raw) : src.defaultAmount;
-    if (!Number.isFinite(amt) || amt <= 0) return;
+    if (!Number.isFinite(amt) || amt === 0) return;
     setBusyId(src.id);
     try {
       await addIncomeEntry({
@@ -203,7 +203,7 @@ export function DashboardView({ onNavigate }: DashboardViewProps) {
             notes: 'Maandelijkse batchboeking via dashboard',
           };
         })
-        .filter((e) => Number.isFinite(e.amount) && e.amount > 0);
+        .filter((e) => Number.isFinite(e.amount) && e.amount !== 0);
       await bookMultipleIncomeEntries(entries);
     } finally {
       setBusyId(null);
@@ -443,7 +443,6 @@ export function DashboardView({ onNavigate }: DashboardViewProps) {
                         <input
                           type="number"
                           step="0.01"
-                          min="0.01"
                           value={valueStr}
                           onChange={(e) =>
                             setCustomAmounts((prev) => ({ ...prev, [src.id]: e.target.value }))
