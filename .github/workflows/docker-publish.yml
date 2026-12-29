@@ -25,8 +25,73 @@ env:
   IMAGE_NAME: ${{ github.repository }}
 
 jobs:
+  verify:
+    name: Pre-Build Self-Checks
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Set up Node.js 22.24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.24'
+
+      - name: Install dependencies
+        run: if [ -f package-lock.json ]; then npm ci --legacy-peer-deps; else npm install --legacy-peer-deps --no-audit --no-fund; fi
+
+      - name: TypeScript typecheck
+        run: npm run lint
+
+      - name: Build standalone frontend
+        run: npm run build:standalone
+
+      - name: Run database, migration, backup, restore & auth self-check
+        run: npm run self-check
+
+  smoke-test:
+    name: Container Smoke Test (amd64)
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Build local test image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: ./Dockerfile
+          load: true
+          tags: vermogenbeheer:smoke-test
+          cache-from: type=gha
+
+      - name: Verify container starts, migrates, and passes /api/health
+        run: |
+          mkdir -p /tmp/vb-smoke-data
+          chmod 777 /tmp/vb-smoke-data
+          docker run -d --name vb-smoke -p 3000:3000 -v /tmp/vb-smoke-data:/app/data vermogenbeheer:smoke-test
+          trap 'docker logs vb-smoke || true; docker rm -f vb-smoke || true; rm -rf /tmp/vb-smoke-data' EXIT
+          for i in $(seq 1 20); do
+            if curl -fsS http://127.0.0.1:3000/api/health | grep -q '"status":"ok"'; then
+              echo "Health check passed on attempt $i"
+              curl -fsS http://127.0.0.1:3000/api/health
+              echo ""
+              docker exec vb-smoke npm run self-check
+              docker exec vb-smoke npm run backup smoke-test
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "Container failed health check!"
+          exit 1
+
   build-and-push:
     name: Build & Push to GHCR
+    needs: smoke-test
     runs-on: ubuntu-latest
     permissions:
       contents: read

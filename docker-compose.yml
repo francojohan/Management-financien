@@ -5,11 +5,20 @@ services:
       dockerfile: Dockerfile
     container_name: vermogenbeheer
     restart: unless-stopped
+    stop_grace_period: 30s
     ports:
       - "3000:3000"
     environment:
       - NODE_ENV=production
       - PORT=3000
       - DATA_DIR=/app/data
+      - AI_REQUIRE_AUTH=true
+      - ALLOW_REGISTRATION=true
+      - BACKUP_RETENTION_COUNT=10
     volumes:
       - ./data:/app/data
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"

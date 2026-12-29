@@ -14,6 +14,7 @@ import {
   verifyPassword,
 } from './server/auth.ts';
 import {
+  checkpointAllDatabases,
   createAccount,
   createSession,
   deleteSession,
@@ -21,10 +22,13 @@ import {
   findAccountBySessionTokenHash,
   findAccountByUsername,
   getAuthStatus,
+  getDatabaseHealth,
+  initializeAllDatabases,
   updateAccountPassword,
   withAccountDb,
   type PublicAccount,
 } from './server/db.ts';
+import { backupSingleAccountDb, getAppVersion } from './server/backup.ts';
 import {
   generateSectionInsight,
   getPublicAiStatus,
@@ -897,15 +901,104 @@ function readFullWorkspace(accountId: string) {
   });
 }
 
+function deleteWorkspaceItem(
+  db: { prepare: (sql: string) => { run: (...args: unknown[]) => unknown } },
+  col: string,
+  id: string,
+): void {
+  switch (col) {
+    case 'persons':
+      db.prepare("UPDATE income_sources SET person_id = '' WHERE person_id = ?").run(id);
+      db.prepare("UPDATE income_entries SET person_id = '' WHERE person_id = ?").run(id);
+      db.prepare('DELETE FROM persons WHERE id = ?').run(id);
+      break;
+    case 'properties':
+      db.prepare('DELETE FROM income_sources WHERE property_id = ?').run(id);
+      db.prepare('DELETE FROM income_entries WHERE property_id = ?').run(id);
+      db.prepare("UPDATE expense_definitions SET property_id = '' WHERE property_id = ?").run(id);
+      db.prepare("UPDATE expense_entries SET property_id = '' WHERE property_id = ?").run(id);
+      db.prepare('DELETE FROM properties WHERE id = ?').run(id);
+      break;
+    case 'incomeSources':
+      db.prepare('DELETE FROM income_sources WHERE id = ?').run(id);
+      break;
+    case 'incomeEntries':
+      db.prepare('DELETE FROM income_entries WHERE id = ?').run(id);
+      break;
+    case 'savingsProducts':
+      db.prepare('DELETE FROM savings_returns WHERE product_id = ?').run(id);
+      db.prepare('DELETE FROM savings_products WHERE id = ?').run(id);
+      break;
+    case 'savingsReturns':
+      db.prepare('DELETE FROM savings_returns WHERE id = ?').run(id);
+      break;
+    case 'expenseDefinitions':
+      db.prepare('DELETE FROM expense_definitions WHERE id = ?').run(id);
+      break;
+    case 'expenseEntries':
+      db.prepare('DELETE FROM expense_entries WHERE id = ?').run(id);
+      break;
+    case 'vehicles':
+      db.prepare('DELETE FROM fuel_logs WHERE vehicle_id = ?').run(id);
+      db.prepare("UPDATE expense_definitions SET vehicle_id = '' WHERE vehicle_id = ?").run(id);
+      db.prepare("UPDATE expense_entries SET vehicle_id = '' WHERE vehicle_id = ?").run(id);
+      db.prepare('DELETE FROM vehicles WHERE id = ?').run(id);
+      break;
+    case 'fuelLogs':
+      db.prepare('DELETE FROM fuel_logs WHERE id = ?').run(id);
+      break;
+    default:
+      throw new Error('Onbekende verzameling.');
+  }
+}
+
 async function startServer() {
+  // Run versioned DB migrations (with automatic pre-migration backups) before accepting traffic
+  const migrationSummary = initializeAllDatabases();
+  if (migrationSummary.accountsDb.appliedVersions.length > 0) {
+    console.log(
+      `[DB] accounts.db gemigreerd: v${migrationSummary.accountsDb.previousVersion} -> v${migrationSummary.accountsDb.currentVersion}`,
+    );
+  }
+  const migratedAccounts = migrationSummary.accountDbs.filter((r) => r.appliedVersions.length > 0);
+  if (migratedAccounts.length > 0) {
+    console.log(`[DB] ${migratedAccounts.length} accountdatabase(s) bijgewerkt naar nieuwste schema.`);
+  }
+
   const app = express();
   app.disable('x-powered-by');
+  if (process.env.TRUST_PROXY !== 'false') {
+    const hops = Number(process.env.TRUST_PROXY);
+    app.set('trust proxy', Number.isFinite(hops) && hops >= 0 ? hops : 1);
+  }
   app.use(express.json({ limit: '10mb' }));
 
   app.use((_req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader('Referrer-Policy', 'same-origin');
     next();
+  });
+
+  // --- HEALTH / READINESS ENDPOINT ---
+  app.get('/api/health', (_req, res) => {
+    try {
+      const db = getDatabaseHealth();
+      const status = db.ok ? 'ok' : 'degraded';
+      res.status(db.ok ? 200 : 503).json({
+        status,
+        version: getAppVersion(),
+        uptimeSeconds: Math.round(process.uptime()),
+        db,
+      });
+    } catch (err) {
+      console.error('[HEALTH] Database health check failed:', err);
+      res.status(503).json({
+        status: 'error',
+        version: getAppVersion(),
+        error: 'Database niet beschikbaar.',
+      });
+    }
   });
 
   // --- LIVE MARKET QUOTES ROUTE (PUBLIC QUOTES, STRICT TICKER ALLOWLIST, NO SSRF) ---
@@ -1006,6 +1099,17 @@ async function startServer() {
 
   app.post('/api/auth/register', async (req, res) => {
     try {
+      if (process.env.ALLOW_REGISTRATION?.trim().toLowerCase() === 'false') {
+        res.status(403).json({ error: 'Nieuwe registraties zijn uitgeschakeld op deze server.' });
+        return;
+      }
+
+      const rateKey = `register:${req.ip || 'local'}`;
+      if (!checkLoginRateLimit(rateKey)) {
+        res.status(429).json({ error: 'Te veel registratiepogingen. Probeer later opnieuw.' });
+        return;
+      }
+
       const { username: rawUser, displayName: rawDisplay, password: rawPass } = req.body ?? {};
       const userCheck = validateUsername(rawUser);
       if (!userCheck.ok) {
@@ -1021,6 +1125,7 @@ async function startServer() {
       const displayName = cleanStr(rawDisplay, 80) || userCheck.username;
       const existing = findAccountByUsername(userCheck.username);
       if (existing) {
+        recordFailedLogin(rateKey);
         res.status(409).json({ error: 'Deze gebruikersnaam bestaat al. Kies een andere naam.' });
         return;
       }
@@ -1031,7 +1136,8 @@ async function startServer() {
       createSession(account.id, tokenHash);
 
       res.status(201).json({ token: rawToken, account });
-    } catch {
+    } catch (err) {
+      console.error('[AUTH] Register error:', err);
       res.status(500).json({ error: 'Account aanmaken mislukt.' });
     }
   });
@@ -1291,6 +1397,22 @@ async function startServer() {
 
       const now = new Date().toISOString();
       let importedCount = 0;
+
+      // Always create a verified safety snapshot before a destructive replace restore
+      if (mode === 'replace') {
+        try {
+          const snapshotPath = backupSingleAccountDb(accountId, 'pre-json-restore');
+          if (snapshotPath) {
+            console.log(`[BACKUP] Veiligheidskopie voor JSON-herstel aangemaakt: ${snapshotPath}`);
+          }
+        } catch (backupErr) {
+          console.error('[BACKUP] Kon veiligheidskopie voor JSON-herstel niet maken:', backupErr);
+          res.status(500).json({
+            error: 'Kon geen veiligheidskopie maken vóór het overschrijven. Herstel afgebroken om gegevensverlies te voorkomen.',
+          });
+          return;
+        }
+      }
 
       withAccountDb(accountId, (db) => {
         db.exec('BEGIN');
@@ -1567,7 +1689,8 @@ async function startServer() {
       });
 
       res.json({ importedCount, workspace: readFullWorkspace(accountId) });
-    } catch {
+    } catch (err) {
+      console.error('[RESTORE] JSON restore error:', err);
       res.status(500).json({ error: 'Herstellen van JSON back-up mislukt.' });
     }
   });
@@ -2066,50 +2189,7 @@ async function startServer() {
       withAccountDb(accountId, (db) => {
         db.exec('BEGIN');
         try {
-          switch (col) {
-            case 'persons':
-              db.prepare("UPDATE income_sources SET person_id = '' WHERE person_id = ?").run(id);
-              db.prepare("UPDATE income_entries SET person_id = '' WHERE person_id = ?").run(id);
-              db.prepare('DELETE FROM persons WHERE id = ?').run(id);
-              break;
-            case 'properties':
-              db.prepare('DELETE FROM income_sources WHERE property_id = ?').run(id);
-              db.prepare('DELETE FROM income_entries WHERE property_id = ?').run(id);
-              db.prepare("UPDATE expense_definitions SET property_id = '' WHERE property_id = ?").run(id);
-              db.prepare("UPDATE expense_entries SET property_id = '' WHERE property_id = ?").run(id);
-              db.prepare('DELETE FROM properties WHERE id = ?').run(id);
-              break;
-            case 'incomeSources':
-              db.prepare('DELETE FROM income_sources WHERE id = ?').run(id);
-              break;
-            case 'incomeEntries':
-              db.prepare('DELETE FROM income_entries WHERE id = ?').run(id);
-              break;
-            case 'savingsProducts':
-              db.prepare('DELETE FROM savings_returns WHERE product_id = ?').run(id);
-              db.prepare('DELETE FROM savings_products WHERE id = ?').run(id);
-              break;
-            case 'savingsReturns':
-              db.prepare('DELETE FROM savings_returns WHERE id = ?').run(id);
-              break;
-            case 'expenseDefinitions':
-              db.prepare('DELETE FROM expense_definitions WHERE id = ?').run(id);
-              break;
-            case 'expenseEntries':
-              db.prepare('DELETE FROM expense_entries WHERE id = ?').run(id);
-              break;
-            case 'vehicles':
-              db.prepare('DELETE FROM fuel_logs WHERE vehicle_id = ?').run(id);
-              db.prepare("UPDATE expense_definitions SET vehicle_id = '' WHERE vehicle_id = ?").run(id);
-              db.prepare("UPDATE expense_entries SET vehicle_id = '' WHERE vehicle_id = ?").run(id);
-              db.prepare('DELETE FROM vehicles WHERE id = ?').run(id);
-              break;
-            case 'fuelLogs':
-              db.prepare('DELETE FROM fuel_logs WHERE id = ?').run(id);
-              break;
-            default:
-              throw new Error('Onbekende verzameling.');
-          }
+          deleteWorkspaceItem(db, col, id);
           db.exec('COMMIT');
         } catch (err) {
           db.exec('ROLLBACK');
@@ -2342,13 +2422,19 @@ async function startServer() {
 
     if (action.type === 'delete_item') {
       const col = typeof action.collection === 'string' ? action.collection : '';
-      const table = AI_DELETE_TABLE_MAP[col];
       const id = cleanId(action.id);
-      if (!table || !id) {
+      if (!AI_DELETE_TABLE_MAP[col] || !id) {
         throw new Error('Ongeldige collectie of ID voor verwijderen.');
       }
       withAccountDb(accountId, (db) => {
-        db.prepare(`DELETE FROM ${table} WHERE id = ?`).run(id);
+        db.exec('BEGIN');
+        try {
+          deleteWorkspaceItem(db, col, id);
+          db.exec('COMMIT');
+        } catch (err) {
+          db.exec('ROLLBACK');
+          throw err;
+        }
       });
       return { ok: true, label, workspaceChanged: true };
     }
@@ -2696,7 +2782,10 @@ async function startServer() {
     res.json(getPublicAiStatus());
   });
 
-  app.post('/api/ai/chat', checkAiRateLimit, optionalAuth, async (req: AuthenticatedRequest, res) => {
+  const aiAuthMiddleware =
+    process.env.AI_REQUIRE_AUTH?.trim().toLowerCase() === 'true' ? requireAuth : optionalAuth;
+
+  app.post('/api/ai/chat', checkAiRateLimit, aiAuthMiddleware, async (req: AuthenticatedRequest, res) => {
     try {
       const { messages, activeSection, workspace: clientWorkspace, readOnly } = req.body ?? {};
       if (!Array.isArray(messages)) {
@@ -2804,7 +2893,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/ai/insight', checkAiRateLimit, optionalAuth, async (req: AuthenticatedRequest, res) => {
+  app.post('/api/ai/insight', checkAiRateLimit, aiAuthMiddleware, async (req: AuthenticatedRequest, res) => {
     try {
       const activeSection =
         typeof req.body?.activeSection === 'string' ? req.body.activeSection : 'dashboard';
@@ -2849,9 +2938,32 @@ async function startServer() {
   }
 
   const port = Number(process.env.PORT) || 3000;
-  app.listen(port, '0.0.0.0', () => {
-    console.log(`VermogenBeheer server actief op http://0.0.0.0:${port}`);
+  const server = app.listen(port, '0.0.0.0', () => {
+    console.log(`VermogenBeheer v${getAppVersion()} server actief op http://0.0.0.0:${port}`);
   });
+
+  let shuttingDown = false;
+  const handleShutdown = (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`[SERVER] ${signal} ontvangen, bezig met veilig afsluiten...`);
+    server.close(() => {
+      try {
+        checkpointAllDatabases();
+        console.log('[DB] WAL checkpoints uitgevoerd.');
+      } catch (err) {
+        console.error('[DB] Fout tijdens WAL checkpoint bij afsluiten:', err);
+      }
+      process.exit(0);
+    });
+    setTimeout(() => {
+      console.error('[SERVER] Forceer afsluiten na timeout.');
+      process.exit(1);
+    }, 10_000).unref();
+  };
+
+  process.on('SIGTERM', () => handleShutdown('SIGTERM'));
+  process.on('SIGINT', () => handleShutdown('SIGINT'));
 }
 
 startServer().catch((err) => {

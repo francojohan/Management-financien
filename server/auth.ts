@@ -79,6 +79,15 @@ export function hashSessionToken(rawToken: string): string {
 const failedAttempts = new Map<string, { count: number; resetAt: number }>();
 const WINDOW_MS = 15 * 60 * 1000;
 const MAX_ATTEMPTS = 15;
+const MAX_TRACKED_KEYS = 2000;
+
+function pruneExpiredAttempts(now: number): void {
+  for (const [k, v] of failedAttempts) {
+    if (now > v.resetAt) {
+      failedAttempts.delete(k);
+    }
+  }
+}
 
 export function checkLoginRateLimit(key: string): boolean {
   const now = Date.now();
@@ -93,6 +102,13 @@ export function checkLoginRateLimit(key: string): boolean {
 
 export function recordFailedLogin(key: string): void {
   const now = Date.now();
+  if (failedAttempts.size >= MAX_TRACKED_KEYS && !failedAttempts.has(key)) {
+    pruneExpiredAttempts(now);
+    if (failedAttempts.size >= MAX_TRACKED_KEYS) {
+      const firstKey = failedAttempts.keys().next().value;
+      if (firstKey !== undefined) failedAttempts.delete(firstKey);
+    }
+  }
   const entry = failedAttempts.get(key);
   if (!entry || now > entry.resetAt) {
     failedAttempts.set(key, { count: 1, resetAt: now + WINDOW_MS });

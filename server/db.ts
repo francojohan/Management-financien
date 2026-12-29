@@ -2,13 +2,30 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import {
+  ACCOUNTS_MIGRATIONS,
+  ACCOUNT_MIGRATIONS,
+  LATEST_ACCOUNTS_SCHEMA_VERSION,
+  LATEST_ACCOUNT_SCHEMA_VERSION,
+  getAppliedSchemaVersion,
+  runMigrations,
+  verifyDatabaseIntegrity,
+  type MigrationResult,
+} from './migrations.ts';
 
-const DATA_ROOT = path.resolve(process.env.DATA_DIR || path.join(process.cwd(), 'data'));
-const ACCOUNTS_DB_PATH = path.join(DATA_ROOT, 'accounts.db');
-const ACCOUNT_DBS_DIR = path.resolve(DATA_ROOT, 'accounts');
+function getDataPaths() {
+  const dataRoot = path.resolve(process.env.DATA_DIR || path.join(process.cwd(), 'data'));
+  return {
+    dataRoot,
+    accountsDbPath: path.join(dataRoot, 'accounts.db'),
+    accountsDir: path.resolve(dataRoot, 'accounts'),
+    preMigrationBackupDir: path.join(dataRoot, 'backups', 'pre-migration'),
+  };
+}
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SESSION_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
+const BUSY_TIMEOUT_MS = 5000;
 
 export interface AccountRecord {
   id: string;
@@ -26,36 +43,41 @@ export interface PublicAccount {
   createdAt: string;
 }
 
-function ensureStorageDirs(): void {
-  fs.mkdirSync(DATA_ROOT, { recursive: true });
-  fs.mkdirSync(ACCOUNT_DBS_DIR, { recursive: true });
+export interface DatabaseHealth {
+  ok: boolean;
+  accountsDbVersion: number;
+  expectedAccountsDbVersion: number;
+  expectedAccountDbVersion: number;
+  accountCount: number;
+  accountDbFiles: number;
+  outdatedAccountDbs: number;
+}
+
+function ensureStorageDirs(): ReturnType<typeof getDataPaths> {
+  const paths = getDataPaths();
+  fs.mkdirSync(paths.dataRoot, { recursive: true });
+  fs.mkdirSync(paths.accountsDir, { recursive: true });
+  return paths;
+}
+
+function configureConnection(db: DatabaseSync): void {
+  db.exec(`
+    PRAGMA journal_mode = WAL;
+    PRAGMA foreign_keys = ON;
+    PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS};
+  `);
+}
+
+function openAccountsDb(): DatabaseSync {
+  const paths = ensureStorageDirs();
+  const db = new DatabaseSync(paths.accountsDbPath);
+  configureConnection(db);
+  return db;
 }
 
 function withAccountsDb<T>(fn: (db: DatabaseSync) => T): T {
-  ensureStorageDirs();
-  const db = new DatabaseSync(ACCOUNTS_DB_PATH);
+  const db = openAccountsDb();
   try {
-    db.exec(`
-      PRAGMA journal_mode = WAL;
-      PRAGMA foreign_keys = ON;
-
-      CREATE TABLE IF NOT EXISTS accounts (
-        id TEXT PRIMARY KEY,
-        username TEXT UNIQUE NOT NULL,
-        display_name TEXT NOT NULL,
-        password_hash TEXT NOT NULL,
-        created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL
-      );
-
-      CREATE TABLE IF NOT EXISTS sessions (
-        token_hash TEXT PRIMARY KEY,
-        account_id TEXT NOT NULL,
-        expires_at INTEGER NOT NULL,
-        created_at INTEGER NOT NULL,
-        FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE
-      );
-    `);
     return fn(db);
   } finally {
     db.close();
@@ -63,230 +85,168 @@ function withAccountsDb<T>(fn: (db: DatabaseSync) => T): T {
 }
 
 /**
- * Resolves and confines an account's dedicated SQLite database file strictly inside ACCOUNT_DBS_DIR.
+ * Resolves and confines an account's dedicated SQLite database file strictly inside accountsDir.
  * Guarantees physical 1-file-per-account isolation and blocks path traversal.
  */
 function resolveAccountDbPath(accountId: string): string {
   if (!UUID_REGEX.test(accountId)) {
     throw new Error('Ongeldig account-ID.');
   }
-  ensureStorageDirs();
-  const resolved = path.resolve(ACCOUNT_DBS_DIR, `${accountId}.db`);
-  if (!resolved.startsWith(ACCOUNT_DBS_DIR + path.sep)) {
+  const paths = ensureStorageDirs();
+  const resolved = path.resolve(paths.accountsDir, `${accountId}.db`);
+  if (!resolved.startsWith(paths.accountsDir + path.sep)) {
     throw new Error('Ongeldig databasepad.');
   }
   return resolved;
 }
 
-function initAccountSchema(db: DatabaseSync): void {
-  db.exec(`
-    PRAGMA journal_mode = WAL;
-    PRAGMA foreign_keys = ON;
-
-    CREATE TABLE IF NOT EXISTS profile (
-      id TEXT PRIMARY KEY,
-      initialized_defaults INTEGER NOT NULL DEFAULT 0,
-      initialized_persons INTEGER NOT NULL DEFAULT 0,
-      currency TEXT NOT NULL DEFAULT 'EUR',
-      updated_at TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS persons (
-      id TEXT PRIMARY KEY,
-      name TEXT NOT NULL,
-      role TEXT NOT NULL DEFAULT '',
-      notes TEXT NOT NULL DEFAULT '',
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS properties (
-      id TEXT PRIMARY KEY,
-      name TEXT NOT NULL,
-      property_type TEXT NOT NULL,
-      address TEXT NOT NULL DEFAULT '',
-      estimated_value REAL NOT NULL DEFAULT 0,
-      financial_regime TEXT NOT NULL DEFAULT '',
-      monthly_mortgage REAL NOT NULL DEFAULT 0,
-      notes TEXT NOT NULL DEFAULT '',
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS income_sources (
-      id TEXT PRIMARY KEY,
-      property_id TEXT NOT NULL DEFAULT '',
-      person_id TEXT NOT NULL DEFAULT '',
-      name TEXT NOT NULL,
-      category TEXT NOT NULL,
-      default_amount REAL NOT NULL DEFAULT 0,
-      frequency TEXT NOT NULL,
-      active INTEGER NOT NULL DEFAULT 1,
-      notes TEXT NOT NULL DEFAULT '',
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS income_entries (
-      id TEXT PRIMARY KEY,
-      property_id TEXT NOT NULL DEFAULT '',
-      person_id TEXT NOT NULL DEFAULT '',
-      category TEXT NOT NULL DEFAULT 'diverse',
-      source_id TEXT NOT NULL DEFAULT '',
-      source_name TEXT NOT NULL,
-      amount REAL NOT NULL,
-      date TEXT NOT NULL,
-      notes TEXT NOT NULL DEFAULT '',
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS savings_products (
-      id TEXT PRIMARY KEY,
-      name TEXT NOT NULL,
-      institution TEXT NOT NULL DEFAULT '',
-      product_type TEXT NOT NULL,
-      initial_balance REAL NOT NULL DEFAULT 0,
-      current_balance REAL NOT NULL DEFAULT 0,
-      start_date TEXT NOT NULL,
-      notes TEXT NOT NULL DEFAULT '',
-      ticker TEXT NOT NULL DEFAULT '',
-      shares REAL NOT NULL DEFAULT 0,
-      last_price REAL NOT NULL DEFAULT 0,
-      price_currency TEXT NOT NULL DEFAULT '',
-      last_price_updated_at TEXT NOT NULL DEFAULT '',
-      isin TEXT NOT NULL DEFAULT '',
-      cost_basis REAL NOT NULL DEFAULT 0,
-      expected_return_pct REAL NOT NULL DEFAULT 0,
-      volatility_pct REAL NOT NULL DEFAULT 0,
-      dividend_yield_pct REAL NOT NULL DEFAULT 0,
-      ter_pct REAL NOT NULL DEFAULT 0,
-      asset_class TEXT NOT NULL DEFAULT '',
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS savings_returns (
-      id TEXT PRIMARY KEY,
-      product_id TEXT NOT NULL,
-      entry_type TEXT NOT NULL,
-      year INTEGER NOT NULL,
-      quarter INTEGER NOT NULL DEFAULT 0,
-      date TEXT NOT NULL,
-      amount REAL NOT NULL,
-      balance_after REAL NOT NULL DEFAULT 0,
-      notes TEXT NOT NULL DEFAULT '',
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS expense_definitions (
-      id TEXT PRIMARY KEY,
-      name TEXT NOT NULL,
-      category TEXT NOT NULL,
-      default_amount REAL NOT NULL DEFAULT 0,
-      frequency TEXT NOT NULL,
-      property_id TEXT NOT NULL DEFAULT '',
-      vehicle_id TEXT NOT NULL DEFAULT '',
-      active INTEGER NOT NULL DEFAULT 1,
-      notes TEXT NOT NULL DEFAULT '',
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS expense_entries (
-      id TEXT PRIMARY KEY,
-      definition_id TEXT NOT NULL DEFAULT '',
-      name TEXT NOT NULL,
-      category TEXT NOT NULL,
-      amount REAL NOT NULL,
-      date TEXT NOT NULL,
-      property_id TEXT NOT NULL DEFAULT '',
-      vehicle_id TEXT NOT NULL DEFAULT '',
-      notes TEXT NOT NULL DEFAULT '',
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS vehicles (
-      id TEXT PRIMARY KEY,
-      name TEXT NOT NULL,
-      license_plate TEXT NOT NULL DEFAULT '',
-      fuel_type TEXT NOT NULL,
-      initial_odometer REAL NOT NULL DEFAULT 0,
-      purchase_year INTEGER NOT NULL,
-      notes TEXT NOT NULL DEFAULT '',
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS fuel_logs (
-      id TEXT PRIMARY KEY,
-      vehicle_id TEXT NOT NULL,
-      date TEXT NOT NULL,
-      odometer REAL NOT NULL DEFAULT 0,
-      amount REAL NOT NULL,
-      liters REAL NOT NULL DEFAULT 0,
-      notes TEXT NOT NULL DEFAULT '',
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL
-    );
-  `);
-
-  // Safe idempotent migration for pre-existing standalone account databases
-  const spCols = new Set(
-    (db.prepare('PRAGMA table_info(savings_products)').all() as { name: string }[]).map((c) => c.name),
-  );
-  if (!spCols.has('ticker')) {
-    db.exec("ALTER TABLE savings_products ADD COLUMN ticker TEXT NOT NULL DEFAULT ''");
-  }
-  if (!spCols.has('shares')) {
-    db.exec('ALTER TABLE savings_products ADD COLUMN shares REAL NOT NULL DEFAULT 0');
-  }
-  if (!spCols.has('last_price')) {
-    db.exec('ALTER TABLE savings_products ADD COLUMN last_price REAL NOT NULL DEFAULT 0');
-  }
-  if (!spCols.has('price_currency')) {
-    db.exec("ALTER TABLE savings_products ADD COLUMN price_currency TEXT NOT NULL DEFAULT ''");
-  }
-  if (!spCols.has('last_price_updated_at')) {
-    db.exec("ALTER TABLE savings_products ADD COLUMN last_price_updated_at TEXT NOT NULL DEFAULT ''");
-  }
-  if (!spCols.has('isin')) {
-    db.exec("ALTER TABLE savings_products ADD COLUMN isin TEXT NOT NULL DEFAULT ''");
-  }
-  if (!spCols.has('cost_basis')) {
-    db.exec('ALTER TABLE savings_products ADD COLUMN cost_basis REAL NOT NULL DEFAULT 0');
-  }
-  if (!spCols.has('expected_return_pct')) {
-    db.exec('ALTER TABLE savings_products ADD COLUMN expected_return_pct REAL NOT NULL DEFAULT 0');
-  }
-  if (!spCols.has('volatility_pct')) {
-    db.exec('ALTER TABLE savings_products ADD COLUMN volatility_pct REAL NOT NULL DEFAULT 0');
-  }
-  if (!spCols.has('dividend_yield_pct')) {
-    db.exec('ALTER TABLE savings_products ADD COLUMN dividend_yield_pct REAL NOT NULL DEFAULT 0');
-  }
-  if (!spCols.has('ter_pct')) {
-    db.exec('ALTER TABLE savings_products ADD COLUMN ter_pct REAL NOT NULL DEFAULT 0');
-  }
-  if (!spCols.has('asset_class')) {
-    db.exec("ALTER TABLE savings_products ADD COLUMN asset_class TEXT NOT NULL DEFAULT ''");
-  }
-}
-
 /**
  * Executes a callback strictly against a single account's isolated SQLite database file.
+ * Migrations are run once during startup (initializeAllDatabases) and on account creation.
  */
 export function withAccountDb<T>(accountId: string, fn: (db: DatabaseSync) => T): T {
   const dbPath = resolveAccountDbPath(accountId);
+  const paths = ensureStorageDirs();
   const db = new DatabaseSync(dbPath);
   try {
-    initAccountSchema(db);
+    configureConnection(db);
+    // Safety net: only runs migrations if a newly dropped-in DB file hasn't been migrated yet
+    if (getAppliedSchemaVersion(db) < LATEST_ACCOUNT_SCHEMA_VERSION) {
+      runMigrations(db, dbPath, ACCOUNT_MIGRATIONS, {
+        backupDir: paths.preMigrationBackupDir,
+        label: `account-${accountId}`,
+      });
+    }
     return fn(db);
   } finally {
     db.close();
   }
+}
+
+/**
+ * Runs pending migrations on accounts.db and every existing per-account database file.
+ * Safe and idempotent to call on server startup or from CLI (`npm run migrate`).
+ * Automatically creates WAL-consistent pre-migration backups before altering existing DBs.
+ */
+export function initializeAllDatabases(): {
+  accountsDb: MigrationResult;
+  accountDbs: MigrationResult[];
+} {
+  const paths = ensureStorageDirs();
+
+  const accountsDbHandle = new DatabaseSync(paths.accountsDbPath);
+  let accountsResult: MigrationResult;
+  try {
+    configureConnection(accountsDbHandle);
+    accountsResult = runMigrations(accountsDbHandle, paths.accountsDbPath, ACCOUNTS_MIGRATIONS, {
+      backupDir: paths.preMigrationBackupDir,
+      label: 'accounts',
+    });
+    const integrity = verifyDatabaseIntegrity(accountsDbHandle);
+    if (!integrity.ok) {
+      throw new Error(`Integriteitscontrole accounts.db mislukt: ${integrity.detail}`);
+    }
+  } finally {
+    accountsDbHandle.close();
+  }
+
+  const accountResults: MigrationResult[] = [];
+  const dbFiles = fs
+    .readdirSync(paths.accountsDir)
+    .filter((name) => name.endsWith('.db'))
+    .sort();
+
+  for (const fileName of dbFiles) {
+    const dbPath = path.join(paths.accountsDir, fileName);
+    const db = new DatabaseSync(dbPath);
+    try {
+      configureConnection(db);
+      const res = runMigrations(db, dbPath, ACCOUNT_MIGRATIONS, {
+        backupDir: paths.preMigrationBackupDir,
+        label: `account-${path.basename(fileName, '.db')}`,
+      });
+      const integrity = verifyDatabaseIntegrity(db);
+      if (!integrity.ok) {
+        throw new Error(`Integriteitscontrole ${fileName} mislukt: ${integrity.detail}`);
+      }
+      accountResults.push(res);
+    } finally {
+      db.close();
+    }
+  }
+
+  return { accountsDb: accountsResult, accountDbs: accountResults };
+}
+
+/**
+ * Flushes and truncates WAL files across accounts.db and all per-account DBs.
+ * Called during graceful shutdown (SIGTERM/SIGINT) for clean container restarts.
+ */
+export function checkpointAllDatabases(): void {
+  const paths = getDataPaths();
+  if (fs.existsSync(paths.accountsDbPath)) {
+    const db = new DatabaseSync(paths.accountsDbPath);
+    try {
+      db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}; PRAGMA wal_checkpoint(TRUNCATE);`);
+    } finally {
+      db.close();
+    }
+  }
+
+  if (fs.existsSync(paths.accountsDir)) {
+    for (const fileName of fs.readdirSync(paths.accountsDir)) {
+      if (!fileName.endsWith('.db')) continue;
+      const db = new DatabaseSync(path.join(paths.accountsDir, fileName));
+      try {
+        db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}; PRAGMA wal_checkpoint(TRUNCATE);`);
+      } finally {
+        db.close();
+      }
+    }
+  }
+}
+
+export function getDatabaseHealth(): DatabaseHealth {
+  const paths = ensureStorageDirs();
+  let accountsDbVersion = 0;
+  let accountCount = 0;
+
+  const db = new DatabaseSync(paths.accountsDbPath, { readOnly: true });
+  try {
+    accountsDbVersion = getAppliedSchemaVersion(db);
+    const row = db.prepare('SELECT COUNT(*) as cnt FROM accounts').get() as { cnt: number };
+    accountCount = Number(row?.cnt || 0);
+  } finally {
+    db.close();
+  }
+
+  const dbFiles = fs.existsSync(paths.accountsDir)
+    ? fs.readdirSync(paths.accountsDir).filter((n) => n.endsWith('.db'))
+    : [];
+
+  let outdatedAccountDbs = 0;
+  for (const fileName of dbFiles) {
+    const accDb = new DatabaseSync(path.join(paths.accountsDir, fileName), { readOnly: true });
+    try {
+      if (getAppliedSchemaVersion(accDb) < LATEST_ACCOUNT_SCHEMA_VERSION) {
+        outdatedAccountDbs += 1;
+      }
+    } finally {
+      accDb.close();
+    }
+  }
+
+  return {
+    ok:
+      accountsDbVersion === LATEST_ACCOUNTS_SCHEMA_VERSION &&
+      outdatedAccountDbs === 0,
+    accountsDbVersion,
+    expectedAccountsDbVersion: LATEST_ACCOUNTS_SCHEMA_VERSION,
+    expectedAccountDbVersion: LATEST_ACCOUNT_SCHEMA_VERSION,
+    accountCount,
+    accountDbFiles: dbFiles.length,
+    outdatedAccountDbs,
+  };
 }
 
 export function getAuthStatus(): { hasAccounts: boolean } {
@@ -465,5 +425,6 @@ export function deleteSession(tokenHash: string): void {
 }
 
 export function getDataDirectoryInfo(): { dataRoot: string; accountsDir: string } {
-  return { dataRoot: DATA_ROOT, accountsDir: ACCOUNT_DBS_DIR };
+  const paths = getDataPaths();
+  return { dataRoot: paths.dataRoot, accountsDir: paths.accountsDir };
 }

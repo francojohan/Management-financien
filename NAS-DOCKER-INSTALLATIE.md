@@ -34,10 +34,51 @@ Deze handleiding legt uit hoe u **VermogenBeheer** volledig zelfstandig en 100% 
 - Klik in de zijbalk op **Afmelden** en kies op het inlogscherm het tabblad **Nieuw account**.
 - Ieder extra account kiest een eigen gebruikersnaam en wachtwoord en krijgt automatisch een eigen afzonderlijk databasebestand in `./data/accounts/`.
 
-## Back-ups van uw NAS-map
-Alle accounts en databases staan overzichtelijk in de map `./data/`:
-- `./data/accounts.db` — gebruikersnamen en versleutelde wachtwoorden (scrypt)
+## Back-ups van uw NAS-map & rampenherstel
+Alle accounts, databases en back-ups staan overzichtelijk in de map `./data/`:
+- `./data/accounts.db` — gebruikersnamen, versleutelde wachtwoorden (`scrypt`) en sessies
 - `./data/accounts/<id>.db` — één apart databasebestand per account
+- `./data/backups/` — geverifieerde snapshots (inclusief `manifest.json` met SHA-256 checksums)
+
+### Veilige back-up maken (terwijl de app draait)
+```bash
+docker exec vermogenbeheer npm run backup
+```
+Dit gebruikt SQLite `VACUUM INTO` (veilig onder WAL-modus) en controleert automatisch de integriteit en SHA-256 checksums. Vóór elke databasemigratie en vóór elke destructieve JSON-herstelactie maakt de app dit type veiligheidskopie ook automatisch aan.
+
+### Veilig updaten
+1. Maak eerst een back-up:
+   ```bash
+   docker exec vermogenbeheer npm run backup pre-upgrade
+   ```
+2. Update en herstart (de nieuwe container voert eventuele databasemigraties automatisch en transactioneel uit):
+   ```bash
+   docker compose pull && docker compose up -d
+   ```
+3. Controleer de status:
+   ```bash
+   curl http://<IP-ADRES-VAN-UW-NAS>:3000/api/health
+   ```
+
+### Volledig herstellen bij een mislukte update (rollback)
+1. Stop de container:
+   ```bash
+   docker compose down
+   ```
+2. Zet eventueel de vorige image-tag terug in `docker-compose.yml` (gebruik bij voorkeur een vaste tag zoals `v1.0.0` of `sha-...` in plaats van alleen `:latest`).
+3. Bekijk beschikbare back-ups en herstel de gewenste snapshot:
+   ```bash
+   docker compose run --rm vermogenbeheer npm run restore
+   docker compose run --rm vermogenbeheer npm run restore -- <back-up-mapnaam>
+   ```
+4. Start de container opnieuw:
+   ```bash
+   docker compose up -d
+   ```
+
+### Beveiligingstips voor productie
+- Zet `ALLOW_REGISTRATION=false` in `docker-compose.yml` zodra alle gewenste gezinsaccounts zijn aangemaakt.
+- `AI_REQUIRE_AUTH=true` staat standaard aan in Docker zodat alleen aangemelde gebruikers de AI-sleutel of Ollama-server kunnen gebruiken.
 
 ## Automatische Docker-updates via GitHub Container Registry (GHCR)
 Bij elke push naar `main` of `master` bouwt de GitHub Action (`.github/workflows/docker-publish.yml`) automatisch een multi-architecture Docker image (`linux/amd64` en `linux/arm64`) en publiceert die naar:
