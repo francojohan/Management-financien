@@ -24,6 +24,9 @@ import { IncomesView } from './components/IncomesView';
 import { InvestmentsView } from './components/InvestmentsView';
 import { LoginScreen } from './components/LoginScreen';
 import { Modal } from './components/Modal';
+
+declare const __APP_VERSION__: string;
+const APP_VERSION = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '0.0.0';
 import { PropertiesView } from './components/PropertiesView';
 import { SavingsView } from './components/SavingsView';
 import { VehiclesView } from './components/VehiclesView';
@@ -216,6 +219,12 @@ function WorkspaceShell() {
             <LogOut className="w-3.5 h-3.5" />
             Afmelden
           </button>
+          <p
+            className="mt-2.5 text-[11px] text-slate-400 text-center font-mono"
+            title={`VermogenBeheer v${APP_VERSION} (${authMode === 'standalone' ? 'Docker / SQLite' : 'Firebase / AI Studio'})`}
+          >
+            v{APP_VERSION} · {authMode === 'standalone' ? 'NAS' : 'Cloud'}
+          </p>
         </div>
       </aside>
 
@@ -285,6 +294,9 @@ function WorkspaceShell() {
                 <LogOut className="w-3.5 h-3.5" />
                 Afmelden
               </button>
+              <p className="mt-2.5 text-[11px] text-slate-400 text-center font-mono">
+                v{APP_VERSION} · {authMode === 'standalone' ? 'NAS' : 'Cloud'}
+              </p>
             </div>
           </aside>
         </div>

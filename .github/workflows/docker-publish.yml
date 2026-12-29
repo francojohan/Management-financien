@@ -74,7 +74,7 @@ jobs:
           mkdir -p /tmp/vb-smoke-data
           chmod 777 /tmp/vb-smoke-data
           docker run -d --name vb-smoke -p 3000:3000 -v /tmp/vb-smoke-data:/app/data vermogenbeheer:smoke-test
-          trap 'docker logs vb-smoke || true; docker rm -f vb-smoke || true; rm -rf /tmp/vb-smoke-data' EXIT
+          trap 'docker logs vb-smoke || true; docker rm -f vb-smoke || true; sudo rm -rf /tmp/vb-smoke-data || true' EXIT
           for i in $(seq 1 20); do
             if curl -fsS http://127.0.0.1:3000/api/health | grep -q '"status":"ok"'; then
               echo "Health check passed on attempt $i"

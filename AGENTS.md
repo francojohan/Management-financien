@@ -48,7 +48,27 @@ No Docker image may be built, pushed, or deployed until the system verifies itse
 - Always reuse shared cascade helpers (`deleteWorkspaceItem`) so API and AI deletions never leave orphaned records.
 - Handle `SIGTERM` / `SIGINT` gracefully by closing the HTTP server and running `checkpointAllDatabases()`.
 
-### 5. Checklist When Making Changes
+### 5. Versioning & Release Strategy
+`package.json` (`"version"`) is the **single source of truth** for the app version. It is automatically surfaced in:
+- The web interface sidebar footer (`vX.Y.Z · NAS` / `vX.Y.Z · Cloud`) via Vite's `__APP_VERSION__` define.
+- `GET /api/health` (`"version"` field).
+- Every environment backup's `manifest.json` (`"appVersion"` field).
+- Server startup logs.
+
+Follow **Semantic Versioning (`MAJOR.MINOR.PATCH`)**:
+- **PATCH (`1.0.x`)**: Bug fixes, security patches, dependency bumps, UI tweaks, or CI/doc fixes that do not alter the database schema or break existing backups.
+- **MINOR (`1.x.0`)**: Backward-compatible new features, new endpoints, CLI commands, or **additive** DB migrations (e.g., new tables/columns/indexes).
+- **MAJOR (`x.0.0`)**: Breaking changes to backup format, API contracts, auth model, or destructive/irreversible DB migrations.
+
+Release workflow:
+1. Bump `"version"` in `package.json` (and keep `package-lock.json` in sync via `npm install` when possible).
+2. Confirm `npm run lint`, `npm run build:standalone`, and `npm run self-check` pass.
+3. Push to a branch/PR and wait for both CI gates (`verify` + `smoke-test`) to pass.
+4. Tag the release commit with the matching Git tag: `git tag vX.Y.Z && git push origin vX.Y.Z`. GitHub Actions publishes immutable `vX.Y.Z` and `X.Y` tags to GHCR.
+5. **Production NAS updates should pin the `vX.Y.Z` tag** in `docker-compose.yml` so rollbacks simply restore a pre-upgrade backup and revert to the previous `vX.Y.Z` tag.
+6. Database schema versions (`schema_migrations`) are **independent** of the app version and increment monotonically (`1, 2, 3...`). Never reset them on a release bump.
+
+### 6. Checklist When Making Changes
 - [ ] If you changed `server/migrations.ts`, did you append a new versioned migration and keep `npm run self-check` passing (including the legacy upgrade test)?
 - [ ] If you added or updated a dependency, did you check for known CVEs (note: `xlsx` uses the patched SheetJS CDN tarball, not npm `0.18.5`) and regenerate `package-lock.json`?
 - [ ] If you added a new data collection or relation, did you update `deleteWorkspaceItem`, `backupExporter.ts`, `restore-json`, and `self-check.ts`?

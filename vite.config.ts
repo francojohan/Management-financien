@@ -6,7 +6,19 @@ import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
   const isStandaloneOnly = process.env.VITE_STANDALONE_ONLY === 'true';
+  let appVersion = '0.0.0';
+  try {
+    const pkg = JSON.parse(
+      fs.readFileSync(path.resolve(import.meta.dirname, 'package.json'), 'utf8'),
+    ) as { version?: string };
+    appVersion = pkg.version || '0.0.0';
+  } catch {
+    appVersion = '0.0.0';
+  }
   return {
+    define: {
+      __APP_VERSION__: JSON.stringify(appVersion),
+    },
     plugins: [
       react(),
       tailwindcss(),
