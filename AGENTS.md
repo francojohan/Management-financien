@@ -41,7 +41,7 @@ No Docker image may be built, pushed, or deployed until the system verifies itse
 - Never instruct users to copy live SQLite files while the server is running; always use `npm run backup` (`VACUUM INTO`) or stop the container first.
 
 ### 4. Production Hygiene & Security
-- Keep `node:22.24-slim` (or newer pinned Node 22 LTS patch) in `Dockerfile`.
+- Keep `node:24.24-slim` (or newer pinned Node 24 LTS patch) in `Dockerfile` and CI to satisfy `@firebase/*` (`>=24.12.0`).
 - Keep `AI_REQUIRE_AUTH=true` in Docker so unauthenticated callers cannot consume server AI credentials.
 - Use `ALLOW_REGISTRATION=false` once all household accounts exist.
 - Never swallow exceptions silently in server routes; log contextual errors to `stderr`.
