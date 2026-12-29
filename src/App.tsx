@@ -378,13 +378,15 @@ function WorkspaceShell() {
             </div>
           ) : (
             <>
-              <AiContextInsightCard
-                activeSection={section}
-                onAskFollowUp={(prompt) => {
-                  setAiFollowUpPrompt(prompt);
-                  setAiDrawerOpen(true);
-                }}
-              />
+              {section !== 'admin' && (
+                <AiContextInsightCard
+                  activeSection={section}
+                  onAskFollowUp={(prompt) => {
+                    setAiFollowUpPrompt(prompt);
+                    setAiDrawerOpen(true);
+                  }}
+                />
+              )}
               {section === 'dashboard' && <DashboardView onNavigate={setSection} />}
               {section === 'inkomsten' && <IncomesView />}
               {section === 'vastgoed' && <PropertiesView />}

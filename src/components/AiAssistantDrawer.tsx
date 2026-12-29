@@ -67,6 +67,10 @@ const SECTION_PROMPTS: Record<AppSection, string[]> = {
     'Welke gegevens ontbreken nog in mijn overzicht voor een volledige analyse?',
     'Geef een samenvatting van het aantal geboekte transacties per module.',
   ],
+  admin: [
+    'Geef een korte gezondheidscheck van mijn volledige vermogen.',
+    'Welke back-up- en beveiligingstips gelden voor mijn gegevens?',
+  ],
 };
 
 interface AiAssistantDrawerProps {

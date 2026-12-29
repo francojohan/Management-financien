@@ -25,6 +25,7 @@ const SECTION_TITLES: Record<AppSection, string> = {
   uitgaven: 'Vaste uitgaven',
   autos: "Auto's & Brandstof",
   import: 'Import & Back-up',
+  admin: 'Beheer & Herstel',
 };
 
 interface AiContextInsightCardProps {
