@@ -78,6 +78,48 @@ export const ACCOUNTS_MIGRATIONS: Migration[] = [
       `);
     },
   },
+  {
+    version: 2,
+    name: 'admin_roles_audit_log_and_settings',
+    up: (db) => {
+      ensureColumn(db, 'accounts', 'is_admin', 'INTEGER NOT NULL DEFAULT 0');
+      ensureColumn(db, 'accounts', 'disabled', 'INTEGER NOT NULL DEFAULT 0');
+      ensureColumn(db, 'accounts', 'last_login_at', "TEXT NOT NULL DEFAULT ''");
+
+      // Promote oldest existing account to admin if none exists yet (safe upgrade for existing installs)
+      const adminCount = db
+        .prepare('SELECT COUNT(*) as cnt FROM accounts WHERE is_admin = 1')
+        .get() as { cnt: number };
+      if (Number(adminCount?.cnt || 0) === 0) {
+        const oldest = db
+          .prepare('SELECT id FROM accounts ORDER BY created_at ASC LIMIT 1')
+          .get() as { id: string } | undefined;
+        if (oldest) {
+          db.prepare('UPDATE accounts SET is_admin = 1 WHERE id = ?').run(oldest.id);
+        }
+      }
+
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS audit_log (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          actor_account_id TEXT NOT NULL DEFAULT '',
+          actor_username TEXT NOT NULL DEFAULT 'system',
+          action TEXT NOT NULL,
+          target TEXT NOT NULL DEFAULT '',
+          details TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_audit_log_created_at ON audit_log(created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS app_settings (
+          key TEXT PRIMARY KEY,
+          value TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+      `);
+    },
+  },
 ];
 
 /**

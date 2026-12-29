@@ -16,20 +16,43 @@ import {
 } from './server/auth.ts';
 import {
   checkpointAllDatabases,
+  countActiveSessions,
   createAccount,
   createSession,
+  deleteAccountRecord,
   deleteSession,
   findAccountById,
   findAccountBySessionTokenHash,
   findAccountByUsername,
+  getAuditLogs,
   getAuthStatus,
   getDatabaseHealth,
+  getSessionTtlMs,
   initializeAllDatabases,
+  isRegistrationAllowed,
+  listAllAccounts,
+  recordAccountLogin,
+  recordAuditLog,
+  revokeSessions,
+  runFullIntegrityCheck,
+  setAccountAdmin,
+  setAccountDisabled,
+  setAppSetting,
   updateAccountPassword,
   withAccountDb,
   type PublicAccount,
 } from './server/db.ts';
-import { backupSingleAccountDb, getAppVersion } from './server/backup.ts';
+import {
+  backupSingleAccountDb,
+  createEnvironmentBackup,
+  deleteBackupDirectory,
+  getAppVersion,
+  getBackupPaths,
+  getDirectorySizeBytes,
+  listBackups,
+  restoreEnvironmentBackup,
+  verifyBackupDirectory,
+} from './server/backup.ts';
 import {
   generateSectionInsight,
   getPublicAiStatus,
@@ -555,26 +578,126 @@ async function fetchMarketHistory(rawSymbol: string): Promise<MarketHistoryPaylo
   return payload;
 }
 
-function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
+const SESSION_COOKIE_NAME = 'vb_session';
+
+function parseCookies(cookieHeader: string | undefined): Record<string, string> {
+  const result: Record<string, string> = {};
+  if (!cookieHeader) return result;
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    if (!key) continue;
+    try {
+      result[key] = decodeURIComponent(val);
+    } catch {
+      result[key] = val;
+    }
+  }
+  return result;
+}
+
+function shouldUseSecureCookie(req: Request): boolean {
+  const mode = process.env.COOKIE_SECURE?.trim().toLowerCase() || 'auto';
+  if (mode === 'true') return true;
+  if (mode === 'false') return false;
+  const proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+  return req.secure || proto === 'https';
+}
+
+function setSessionCookie(req: Request, res: Response, rawToken: string): void {
+  const maxAgeSeconds = Math.floor(getSessionTtlMs() / 1000);
+  const parts = [
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(rawToken)}`,
+    'HttpOnly',
+    'SameSite=Lax',
+    'Path=/',
+    `Max-Age=${maxAgeSeconds}`,
+  ];
+  if (shouldUseSecureCookie(req)) {
+    parts.push('Secure');
+  }
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+function clearSessionCookie(req: Request, res: Response): void {
+  const parts = [
+    `${SESSION_COOKIE_NAME}=`,
+    'HttpOnly',
+    'SameSite=Lax',
+    'Path=/',
+    'Max-Age=0',
+  ];
+  if (shouldUseSecureCookie(req)) {
+    parts.push('Secure');
+  }
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+function extractSessionToken(req: Request): { rawToken: string; fromCookie: boolean } | null {
   const header = req.headers.authorization;
-  if (!header || !header.startsWith('Bearer ')) {
+  if (header && header.startsWith('Bearer ')) {
+    const rawToken = header.slice('Bearer '.length).trim();
+    return rawToken ? { rawToken, fromCookie: false } : null;
+  }
+  const cookies = parseCookies(req.headers.cookie);
+  const cookieToken = cookies[SESSION_COOKIE_NAME]?.trim();
+  if (cookieToken) {
+    return { rawToken: cookieToken, fromCookie: true };
+  }
+  return null;
+}
+
+function isSameOriginMutationAllowed(req: Request): boolean {
+  const method = req.method.toUpperCase();
+  if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return true;
+  const origin = req.headers.origin;
+  const host = req.headers.host;
+  if (!origin || !host) return true;
+  try {
+    const parsedOrigin = new URL(origin);
+    return parsedOrigin.host === host;
+  } catch {
+    return false;
+  }
+}
+
+function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
+  const extracted = extractSessionToken(req);
+  if (!extracted) {
     res.status(401).json({ error: 'Niet aangemeld.' });
     return;
   }
-  const rawToken = header.slice('Bearer '.length).trim();
-  if (!rawToken || rawToken.length < 32) {
+  if (extracted.fromCookie && !isSameOriginMutationAllowed(req)) {
+    res.status(403).json({ error: 'Ongeldige herkomst (CSRF-bescherming).' });
+    return;
+  }
+  if (extracted.rawToken.length < 32) {
+    if (extracted.fromCookie) clearSessionCookie(req, res);
     res.status(401).json({ error: 'Ongeldige sessie.' });
     return;
   }
-  const tokenHash = hashSessionToken(rawToken);
+  const tokenHash = hashSessionToken(extracted.rawToken);
   const account = findAccountBySessionTokenHash(tokenHash);
   if (!account) {
+    if (extracted.fromCookie) clearSessionCookie(req, res);
     res.status(401).json({ error: 'Sessie verlopen. Meld u opnieuw aan.' });
     return;
   }
   req.account = account;
   req.sessionTokenHash = tokenHash;
   next();
+}
+
+function requireAdmin(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
+  requireAuth(req, res, () => {
+    if (!req.account?.isAdmin) {
+      res.status(403).json({ error: 'Beheerdersrechten vereist.' });
+      return;
+    }
+    next();
+  });
 }
 
 function readFullWorkspace(accountId: string) {
@@ -1088,7 +1211,9 @@ async function startServer() {
   // --- AUTH ROUTES ---
   app.get('/api/auth/status', (_req, res) => {
     try {
-      res.json(getAuthStatus());
+      const auth = getAuthStatus();
+      const reg = isRegistrationAllowed();
+      res.json({ ...auth, allowRegistration: reg.allowed });
     } catch {
       res.status(500).json({ error: 'Kon serverstatus niet laden.' });
     }
@@ -1096,7 +1221,8 @@ async function startServer() {
 
   app.post('/api/auth/register', async (req, res) => {
     try {
-      if (process.env.ALLOW_REGISTRATION?.trim().toLowerCase() === 'false') {
+      const reg = isRegistrationAllowed();
+      if (!reg.allowed) {
         res.status(403).json({ error: 'Nieuwe registraties zijn uitgeschakeld op deze server.' });
         return;
       }
@@ -1129,10 +1255,22 @@ async function startServer() {
 
       const passwordHash = await hashPassword(passCheck.password);
       const account = createAccount(userCheck.username, displayName, passwordHash);
+      const lastLoginAt = recordAccountLogin(account.id);
       const { rawToken, tokenHash } = generateSessionToken();
       createSession(account.id, tokenHash);
+      setSessionCookie(req, res, rawToken);
+      recordAuditLog({
+        actorAccountId: account.id,
+        actorUsername: account.username,
+        action: 'auth.register',
+        target: account.username,
+        details: account.isAdmin ? 'Eerste account aangemaakt (beheerder)' : 'Account aangemaakt',
+      });
 
-      res.status(201).json({ token: rawToken, account });
+      res.status(201).json({
+        token: rawToken,
+        account: { ...account, lastLoginAt },
+      });
     } catch (err) {
       console.error('[AUTH] Register error:', err);
       res.status(500).json({ error: 'Account aanmaken mislukt.' });
@@ -1161,6 +1299,11 @@ async function startServer() {
         return;
       }
 
+      if (record.disabled) {
+        res.status(403).json({ error: 'Dit account is uitgeschakeld. Neem contact op met de beheerder.' });
+        return;
+      }
+
       const valid = await verifyPassword(rawPass, record.passwordHash);
       if (!valid) {
         recordFailedLogin(rateKey);
@@ -1169,8 +1312,10 @@ async function startServer() {
       }
 
       clearFailedLogin(rateKey);
+      const lastLoginAt = recordAccountLogin(record.id);
       const { rawToken, tokenHash } = generateSessionToken();
       createSession(record.id, tokenHash);
+      setSessionCookie(req, res, rawToken);
 
       res.json({
         token: rawToken,
@@ -1178,18 +1323,24 @@ async function startServer() {
           id: record.id,
           username: record.username,
           displayName: record.displayName,
+          isAdmin: record.isAdmin,
+          disabled: record.disabled,
+          lastLoginAt,
           createdAt: record.createdAt,
         },
       });
-    } catch {
+    } catch (err) {
+      console.error('[AUTH] Login error:', err);
       res.status(500).json({ error: 'Aanmelden mislukt.' });
     }
   });
 
-  app.post('/api/auth/logout', requireAuth, (req: AuthenticatedRequest, res) => {
-    if (req.sessionTokenHash) {
-      deleteSession(req.sessionTokenHash);
+  app.post('/api/auth/logout', (req: AuthenticatedRequest, res) => {
+    const extracted = extractSessionToken(req);
+    if (extracted && extracted.rawToken.length >= 32) {
+      deleteSession(hashSessionToken(extracted.rawToken));
     }
+    clearSessionCookie(req, res);
     res.json({ ok: true });
   });
 
@@ -1226,10 +1377,423 @@ async function startServer() {
       updateAccountPassword(record.id, newHash);
       const { rawToken, tokenHash } = generateSessionToken();
       createSession(record.id, tokenHash);
+      setSessionCookie(req, res, rawToken);
+      recordAuditLog({
+        actorAccountId: record.id,
+        actorUsername: record.username,
+        action: 'auth.change_password',
+        target: record.username,
+        details: 'Eigen wachtwoord gewijzigd',
+      });
 
       res.json({ token: rawToken, ok: true });
-    } catch {
+    } catch (err) {
+      console.error('[AUTH] Change password error:', err);
       res.status(500).json({ error: 'Wachtwoord wijzigen mislukt.' });
+    }
+  });
+
+  // --- ADMIN & RECOVERY CONSOLE ROUTES (STANDALONE, ADMIN-ONLY) ---
+  app.get('/api/admin/overview', requireAdmin, (_req: AuthenticatedRequest, res) => {
+    try {
+      const paths = getBackupPaths();
+      const db = getDatabaseHealth();
+      const backups = listBackups();
+      const reg = isRegistrationAllowed();
+      res.json({
+        version: getAppVersion(),
+        nodeVersion: process.version,
+        uptimeSeconds: Math.round(process.uptime()),
+        db,
+        activeSessions: countActiveSessions(),
+        backupCount: backups.length,
+        dataDirSizeBytes: getDirectorySizeBytes(paths.dataRoot),
+        backupsDirSizeBytes: getDirectorySizeBytes(paths.backupsDir),
+        settings: {
+          allowRegistration: reg.allowed,
+          allowRegistrationSource: reg.source,
+          aiRequireAuth: process.env.AI_REQUIRE_AUTH?.trim().toLowerCase() === 'true',
+          cookieSecure: process.env.COOKIE_SECURE?.trim().toLowerCase() || 'auto',
+          sessionTtlHours: Math.round(getSessionTtlMs() / (60 * 60 * 1000)),
+        },
+      });
+    } catch (err) {
+      console.error('[ADMIN] Overview error:', err);
+      res.status(500).json({ error: 'Kon systeemoverzicht niet laden.' });
+    }
+  });
+
+  app.get('/api/admin/users', requireAdmin, (_req: AuthenticatedRequest, res) => {
+    try {
+      const paths = getBackupPaths();
+      const accounts = listAllAccounts().map((acc) => {
+        const dbPath = path.join(paths.accountsDir, `${acc.id}.db`);
+        let dbSizeBytes = 0;
+        let dbExists = false;
+        if (fs.existsSync(dbPath)) {
+          dbExists = true;
+          dbSizeBytes = fs.statSync(dbPath).size;
+        }
+        return { ...acc, dbExists, dbSizeBytes };
+      });
+      res.json({ users: accounts });
+    } catch (err) {
+      console.error('[ADMIN] List users error:', err);
+      res.status(500).json({ error: 'Kon gebruikers niet laden.' });
+    }
+  });
+
+  app.post('/api/admin/users', requireAdmin, async (req: AuthenticatedRequest, res) => {
+    try {
+      const { username: rawUser, displayName: rawDisplay, password: rawPass, isAdmin } = req.body ?? {};
+      const userCheck = validateUsername(rawUser);
+      if (!userCheck.ok) {
+        res.status(400).json({ error: userCheck.error });
+        return;
+      }
+      const passCheck = validatePassword(rawPass);
+      if (!passCheck.ok) {
+        res.status(400).json({ error: passCheck.error });
+        return;
+      }
+      if (findAccountByUsername(userCheck.username)) {
+        res.status(409).json({ error: 'Deze gebruikersnaam bestaat al.' });
+        return;
+      }
+      const hash = await hashPassword(passCheck.password);
+      const displayName = cleanStr(rawDisplay, 80) || userCheck.username;
+      const account = createAccount(userCheck.username, displayName, hash, {
+        isAdmin: isAdmin === true,
+      });
+      recordAuditLog({
+        actorAccountId: req.account!.id,
+        actorUsername: req.account!.username,
+        action: 'admin.user_create',
+        target: account.username,
+        details: account.isAdmin ? 'Beheerder aangemaakt' : 'Gebruiker aangemaakt',
+      });
+      res.status(201).json({ user: account });
+    } catch (err) {
+      console.error('[ADMIN] Create user error:', err);
+      res.status(500).json({ error: 'Kon gebruiker niet aanmaken.' });
+    }
+  });
+
+  app.patch('/api/admin/users/:id', requireAdmin, (req: AuthenticatedRequest, res) => {
+    try {
+      const targetId = String(req.params.id || '').trim();
+      const { isAdmin, disabled } = req.body ?? {};
+      let updated = null;
+      const changes: string[] = [];
+
+      if (typeof isAdmin === 'boolean') {
+        updated = setAccountAdmin(targetId, isAdmin);
+        changes.push(`isAdmin=${isAdmin}`);
+      }
+      if (typeof disabled === 'boolean') {
+        updated = setAccountDisabled(targetId, disabled);
+        changes.push(`disabled=${disabled}`);
+      }
+      if (!updated) {
+        res.status(400).json({ error: 'Geen geldige wijziging opgegeven.' });
+        return;
+      }
+
+      recordAuditLog({
+        actorAccountId: req.account!.id,
+        actorUsername: req.account!.username,
+        action: 'admin.user_update',
+        target: updated.username,
+        details: changes.join(', '),
+      });
+      res.json({ user: updated });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Gebruiker bijwerken mislukt.' });
+    }
+  });
+
+  app.post('/api/admin/users/:id/reset-password', requireAdmin, async (req: AuthenticatedRequest, res) => {
+    try {
+      const targetId = String(req.params.id || '').trim();
+      const { newPassword } = req.body ?? {};
+      const passCheck = validatePassword(newPassword);
+      if (!passCheck.ok) {
+        res.status(400).json({ error: passCheck.error });
+        return;
+      }
+      const target = findAccountById(targetId);
+      if (!target) {
+        res.status(404).json({ error: 'Gebruiker niet gevonden.' });
+        return;
+      }
+      const newHash = await hashPassword(passCheck.password);
+      updateAccountPassword(target.id, newHash);
+      recordAuditLog({
+        actorAccountId: req.account!.id,
+        actorUsername: req.account!.username,
+        action: 'admin.user_reset_password',
+        target: target.username,
+        details: 'Wachtwoord gereset en oude sessies ingetrokken',
+      });
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('[ADMIN] Reset password error:', err);
+      res.status(500).json({ error: 'Wachtwoord resetten mislukt.' });
+    }
+  });
+
+  app.post('/api/admin/users/:id/revoke-sessions', requireAdmin, (req: AuthenticatedRequest, res) => {
+    try {
+      const targetId = String(req.params.id || '').trim();
+      const target = findAccountById(targetId);
+      if (!target) {
+        res.status(404).json({ error: 'Gebruiker niet gevonden.' });
+        return;
+      }
+      const count = revokeSessions(target.id);
+      recordAuditLog({
+        actorAccountId: req.account!.id,
+        actorUsername: req.account!.username,
+        action: 'admin.user_revoke_sessions',
+        target: target.username,
+        details: `${count} sessie(s) ingetrokken`,
+      });
+      res.json({ ok: true, revokedCount: count });
+    } catch (err) {
+      console.error('[ADMIN] Revoke sessions error:', err);
+      res.status(500).json({ error: 'Sessies intrekken mislukt.' });
+    }
+  });
+
+  app.delete('/api/admin/users/:id', requireAdmin, async (req: AuthenticatedRequest, res) => {
+    try {
+      const targetId = String(req.params.id || '').trim();
+      const { adminPassword } = req.body ?? {};
+      if (typeof adminPassword !== 'string' || !adminPassword) {
+        res.status(400).json({ error: 'Bevestig met uw eigen beheerderswachtwoord.' });
+        return;
+      }
+      const actor = findAccountById(req.account!.id);
+      if (!actor || !(await verifyPassword(adminPassword, actor.passwordHash))) {
+        res.status(401).json({ error: 'Ongeldig beheerderswachtwoord.' });
+        return;
+      }
+      const target = findAccountById(targetId);
+      if (!target) {
+        res.status(404).json({ error: 'Gebruiker niet gevonden.' });
+        return;
+      }
+      const snapshot = backupSingleAccountDb(target.id, 'pre-admin-delete');
+      deleteAccountRecord(target.id);
+      recordAuditLog({
+        actorAccountId: req.account!.id,
+        actorUsername: req.account!.username,
+        action: 'admin.user_delete',
+        target: target.username,
+        details: snapshot ? `Veiligheidskopie: ${path.basename(snapshot)}` : 'Verwijderd',
+      });
+      res.json({ ok: true, snapshotCreated: Boolean(snapshot) });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Gebruiker verwijderen mislukt.' });
+    }
+  });
+
+  app.get('/api/admin/backups', requireAdmin, (_req: AuthenticatedRequest, res) => {
+    try {
+      res.json({ backups: listBackups() });
+    } catch (err) {
+      console.error('[ADMIN] List backups error:', err);
+      res.status(500).json({ error: 'Kon back-ups niet laden.' });
+    }
+  });
+
+  app.post('/api/admin/backups', requireAdmin, (req: AuthenticatedRequest, res) => {
+    try {
+      const reason = cleanStr(req.body?.reason, 40) || 'admin-ui';
+      const { backupDir, manifest } = createEnvironmentBackup(reason);
+      recordAuditLog({
+        actorAccountId: req.account!.id,
+        actorUsername: req.account!.username,
+        action: 'admin.backup_create',
+        target: path.basename(backupDir),
+        details: `${manifest.files.length} bestanden`,
+      });
+      res.status(201).json({ name: path.basename(backupDir), manifest });
+    } catch (err) {
+      console.error('[ADMIN] Create backup error:', err);
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Back-up maken mislukt.' });
+    }
+  });
+
+  app.post('/api/admin/backups/verify', requireAdmin, (req: AuthenticatedRequest, res) => {
+    try {
+      const name = cleanStr(req.body?.name, 160);
+      if (!name || name.includes('/') || name.includes('\\') || name.includes('..')) {
+        res.status(400).json({ error: 'Ongeldige back-upnaam.' });
+        return;
+      }
+      const paths = getBackupPaths();
+      const target = path.resolve(paths.backupsDir, name);
+      if (!target.startsWith(paths.backupsDir + path.sep)) {
+        res.status(400).json({ error: 'Ongeldig back-uppad.' });
+        return;
+      }
+      const result = verifyBackupDirectory(target);
+      recordAuditLog({
+        actorAccountId: req.account!.id,
+        actorUsername: req.account!.username,
+        action: 'admin.backup_verify',
+        target: name,
+        details: result.ok ? 'OK' : `Fouten: ${result.errors.length}`,
+      });
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Verificatie mislukt.' });
+    }
+  });
+
+  app.post('/api/admin/backups/restore', requireAdmin, async (req: AuthenticatedRequest, res) => {
+    try {
+      const { name, confirmText, adminPassword } = req.body ?? {};
+      if (typeof name !== 'string' || !name.trim() || name.includes('/') || name.includes('\\') || name.includes('..')) {
+        res.status(400).json({ error: 'Ongeldige back-upnaam.' });
+        return;
+      }
+      if (confirmText !== 'RESTORE') {
+        res.status(400).json({ error: 'Typ exact RESTORE ter bevestiging.' });
+        return;
+      }
+      if (typeof adminPassword !== 'string' || !adminPassword) {
+        res.status(400).json({ error: 'Bevestig met uw eigen beheerderswachtwoord.' });
+        return;
+      }
+      const actor = findAccountById(req.account!.id);
+      if (!actor || !(await verifyPassword(adminPassword, actor.passwordHash))) {
+        res.status(401).json({ error: 'Ongeldig beheerderswachtwoord.' });
+        return;
+      }
+
+      const restoreRes = restoreEnvironmentBackup(name.trim());
+      initializeAllDatabases();
+      recordAuditLog({
+        actorAccountId: req.account!.id,
+        actorUsername: req.account!.username,
+        action: 'admin.backup_restore',
+        target: name.trim(),
+        details: `${restoreRes.restoredFiles.length} bestanden hersteld`,
+      });
+      res.json({
+        ok: true,
+        restoredCount: restoreRes.restoredFiles.length,
+        safetyBackup: restoreRes.safetyBackupDir ? path.basename(restoreRes.safetyBackupDir) : null,
+      });
+    } catch (err) {
+      console.error('[ADMIN] Restore backup error:', err);
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Herstellen mislukt.' });
+    }
+  });
+
+  app.delete('/api/admin/backups/:name', requireAdmin, (req: AuthenticatedRequest, res) => {
+    try {
+      const name = String(req.params.name || '').trim();
+      const deleted = deleteBackupDirectory(name);
+      if (!deleted) {
+        res.status(404).json({ error: 'Back-up niet gevonden.' });
+        return;
+      }
+      recordAuditLog({
+        actorAccountId: req.account!.id,
+        actorUsername: req.account!.username,
+        action: 'admin.backup_delete',
+        target: name,
+        details: 'Back-up verwijderd',
+      });
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Verwijderen mislukt.' });
+    }
+  });
+
+  app.post('/api/admin/maintenance/migrate', requireAdmin, (req: AuthenticatedRequest, res) => {
+    try {
+      const result = initializeAllDatabases();
+      recordAuditLog({
+        actorAccountId: req.account!.id,
+        actorUsername: req.account!.username,
+        action: 'admin.maintenance_migrate',
+        target: 'all_databases',
+        details: `accounts.db v${result.accountsDb.currentVersion}, ${result.accountDbs.length} account-DB's`,
+      });
+      res.json({ ok: true, result });
+    } catch (err) {
+      console.error('[ADMIN] Migrate error:', err);
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Migraties mislukt.' });
+    }
+  });
+
+  app.post('/api/admin/maintenance/checkpoint', requireAdmin, (req: AuthenticatedRequest, res) => {
+    try {
+      checkpointAllDatabases();
+      recordAuditLog({
+        actorAccountId: req.account!.id,
+        actorUsername: req.account!.username,
+        action: 'admin.maintenance_checkpoint',
+        target: 'all_databases',
+        details: 'WAL checkpoints uitgevoerd',
+      });
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('[ADMIN] Checkpoint error:', err);
+      res.status(500).json({ error: 'WAL checkpoint mislukt.' });
+    }
+  });
+
+  app.post('/api/admin/maintenance/integrity', requireAdmin, (req: AuthenticatedRequest, res) => {
+    try {
+      const report = runFullIntegrityCheck();
+      recordAuditLog({
+        actorAccountId: req.account!.id,
+        actorUsername: req.account!.username,
+        action: 'admin.maintenance_integrity',
+        target: 'all_databases',
+        details: report.ok ? `OK (${report.results.length} DB's)` : 'FOUT GEVONDEN',
+      });
+      res.json(report);
+    } catch (err) {
+      console.error('[ADMIN] Integrity check error:', err);
+      res.status(500).json({ error: 'Integriteitscontrole mislukt.' });
+    }
+  });
+
+  app.put('/api/admin/settings', requireAdmin, (req: AuthenticatedRequest, res) => {
+    try {
+      const { allowRegistration } = req.body ?? {};
+      if (typeof allowRegistration !== 'boolean') {
+        res.status(400).json({ error: 'Ongeldige instelling.' });
+        return;
+      }
+      setAppSetting('allow_registration', allowRegistration ? 'true' : 'false');
+      recordAuditLog({
+        actorAccountId: req.account!.id,
+        actorUsername: req.account!.username,
+        action: 'admin.settings_update',
+        target: 'allow_registration',
+        details: String(allowRegistration),
+      });
+      res.json({ ok: true, allowRegistration, source: 'database' });
+    } catch (err) {
+      console.error('[ADMIN] Settings error:', err);
+      res.status(500).json({ error: 'Instellingen opslaan mislukt.' });
+    }
+  });
+
+  app.get('/api/admin/audit-log', requireAdmin, (req: AuthenticatedRequest, res) => {
+    try {
+      const limit = Number(req.query.limit) || 100;
+      res.json({ logs: getAuditLogs(limit) });
+    } catch (err) {
+      console.error('[ADMIN] Audit log error:', err);
+      res.status(500).json({ error: 'Kon logboek niet laden.' });
     }
   });
 
@@ -2365,23 +2929,20 @@ async function startServer() {
   }
 
   function optionalAuth(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
-    const header = req.headers.authorization;
-    if (!header) {
+    const extracted = extractSessionToken(req);
+    if (!extracted) {
       next();
       return;
     }
-    if (!header.startsWith('Bearer ')) {
-      res.status(401).json({ error: 'Ongeldige autorisatieheader.' });
-      return;
-    }
-    const rawToken = header.slice('Bearer '.length).trim();
-    if (!rawToken || rawToken.length < 32) {
+    if (extracted.rawToken.length < 32) {
+      if (extracted.fromCookie) clearSessionCookie(req, res);
       res.status(401).json({ error: 'Ongeldige sessie.' });
       return;
     }
-    const tokenHash = hashSessionToken(rawToken);
+    const tokenHash = hashSessionToken(extracted.rawToken);
     const account = findAccountBySessionTokenHash(tokenHash);
     if (!account) {
+      if (extracted.fromCookie) clearSessionCookie(req, res);
       res.status(401).json({ error: 'Sessie verlopen. Meld u opnieuw aan.' });
       return;
     }

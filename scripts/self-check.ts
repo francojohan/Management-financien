@@ -35,8 +35,12 @@ async function runSelfCheck(): Promise<void> {
       createAccount,
       createSession,
       findAccountBySessionTokenHash,
+      getAuditLogs,
       getDatabaseHealth,
       initializeAllDatabases,
+      recordAuditLog,
+      setAccountAdmin,
+      setAccountDisabled,
       withAccountDb,
     } = dbMod;
 
@@ -58,6 +62,36 @@ async function runSelfCheck(): Promise<void> {
     assert.equal(await verifyPassword('FoutWachtwoord', pwHash), false, 'Ongeldig wachtwoord geaccepteerd');
 
     const account = createAccount('selfcheck', 'Self Check', pwHash);
+    assert.equal(account.isAdmin, true, 'Eerste account moet automatisch beheerder zijn');
+    const secondAccount = createAccount('member', 'Gezinslid', pwHash);
+    assert.equal(secondAccount.isAdmin, false, 'Tweede account mag niet automatisch beheerder zijn');
+
+    // Last-admin protection & disabled-user blocking
+    assert.throws(
+      () => setAccountAdmin(account.id, false),
+      'Laatste actieve beheerder mag niet worden gedegradeerd',
+    );
+    assert.throws(
+      () => setAccountDisabled(account.id, true),
+      'Laatste actieve beheerder mag niet worden uitgeschakeld',
+    );
+
+    const { rawToken: memberToken, tokenHash: memberTokenHash } = generateSessionToken();
+    createSession(secondAccount.id, memberTokenHash);
+    assert.equal(findAccountBySessionTokenHash(memberTokenHash)?.id, secondAccount.id, 'Lid-sessie moet werken');
+    setAccountDisabled(secondAccount.id, true);
+    assert.equal(findAccountBySessionTokenHash(memberTokenHash), null, 'Uitgeschakelde gebruiker mag geen actieve sessie houden');
+    setAccountDisabled(secondAccount.id, false);
+    recordAuditLog({
+      actorAccountId: account.id,
+      actorUsername: account.username,
+      action: 'selfcheck.audit',
+      target: secondAccount.username,
+      details: 'ok',
+    });
+    assert.ok(getAuditLogs(10).length >= 1, 'Audit log moet aangemaakte entry bevatten');
+    void memberToken;
+
     const { rawToken, tokenHash } = generateSessionToken();
     assert.equal(hashSessionToken(rawToken), tokenHash, 'Sessietoken hash komt niet overeen');
     createSession(account.id, tokenHash);
@@ -134,7 +168,7 @@ async function runSelfCheck(): Promise<void> {
     const { backupDir } = createEnvironmentBackup('self-check', { dataRoot: tmpRoot, retentionCount: 5 });
     const verify = verifyBackupDirectory(backupDir);
     assert.equal(verify.ok, true, `Back-up verificatie faalde: ${verify.errors.join('; ')}`);
-    assert.ok(verify.manifest.files.length >= 3, 'Verwachtte accounts.db + minstens 2 account-DBs in back-up');
+    assert.ok(verify.manifest.files.length >= 4, 'Verwachtte accounts.db + minstens 3 account-DBs in back-up');
 
     // 6. Simulate catastrophic data wipe & restore from backup
     console.log('[CHECK 6/6] Rampenherstel (restore na dataverlies)...');

@@ -10,10 +10,12 @@ import {
   LogOut,
   Menu,
   Receipt,
+  Shield,
   TrendingUp,
   Wallet,
   X,
 } from 'lucide-react';
+import { AdminView } from './components/AdminView';
 import { AiAssistantDrawer } from './components/AiAssistantDrawer';
 import { AiContextInsightCard } from './components/AiContextInsightCard';
 import { DashboardView } from './components/DashboardView';
@@ -157,7 +159,12 @@ function WorkspaceShell() {
     return <LoginScreen />;
   }
 
-  const currentNav = NAV_ITEMS.find((n) => n.id === section) || NAV_ITEMS[0];
+  const navItems =
+    authMode === 'standalone' && user?.isAdmin
+      ? [...NAV_ITEMS, { id: 'admin' as AppSection, label: 'Beheer', icon: Shield }]
+      : NAV_ITEMS;
+
+  const currentNav = navItems.find((n) => n.id === section) || navItems[0];
 
   const handleSelectSection = (next: AppSection) => {
     setSection(next);
@@ -175,7 +182,7 @@ function WorkspaceShell() {
         </div>
 
         <nav className="flex-1 px-3 py-5 space-y-1">
-          {NAV_ITEMS.map((item) => {
+          {navItems.map((item) => {
             const Icon = item.icon;
             const active = section === item.id;
             return (
@@ -252,7 +259,7 @@ function WorkspaceShell() {
               </button>
             </div>
             <nav className="flex-1 px-3 py-4 space-y-1">
-              {NAV_ITEMS.map((item) => {
+              {navItems.map((item) => {
                 const Icon = item.icon;
                 const active = section === item.id;
                 return (
@@ -386,6 +393,7 @@ function WorkspaceShell() {
               {section === 'uitgaven' && <ExpensesView />}
               {section === 'autos' && <VehiclesView />}
               {section === 'import' && <ImportView />}
+              {section === 'admin' && authMode === 'standalone' && user.isAdmin && <AdminView />}
             </>
           )}
         </main>

@@ -54,8 +54,8 @@ export function StandaloneFinanceProvider({
   isStandaloneOnly,
   setAuthMode,
 }: StandaloneProviderProps) {
-  // Bearer session token lives strictly in React memory (never localStorage/sessionStorage)
-  const [sessionToken, setSessionToken] = useState<string | null>(null);
+  // Session is persisted server-side via an HttpOnly SameSite=Lax cookie.
+  // React state only tracks the hydrated account object.
   const [user, setUser] = useState<AppUser | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [dataLoading, setDataLoading] = useState(false);
@@ -112,40 +112,15 @@ export function StandaloneFinanceProvider({
     setFuelLogs(ws.fuelLogs);
   }, []);
 
-  const refreshAuthStatus = useCallback(async () => {
-    try {
-      const res = await fetch('/api/auth/status');
-      if (res.ok) {
-        const data = (await res.json()) as { hasAccounts: boolean };
-        setStandaloneHasAccounts(Boolean(data.hasAccounts));
-      } else {
-        setStandaloneHasAccounts(false);
-      }
-    } catch {
-      setStandaloneHasAccounts(false);
-    } finally {
-      setAuthReady(true);
-    }
-  }, []);
-
-  useEffect(() => {
-    void refreshAuthStatus();
-  }, [refreshAuthStatus]);
-
   const apiRequest = useCallback(
-    async <T,>(url: string, options: RequestInit = {}, tokenOverride?: string): Promise<T> => {
-      const token = tokenOverride ?? sessionToken;
+    async <T,>(url: string, options: RequestInit = {}): Promise<T> => {
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
         ...(options.headers as Record<string, string> | undefined),
       };
-      if (token) {
-        headers.Authorization = `Bearer ${token}`;
-      }
-      const res = await fetch(url, { ...options, headers });
+      const res = await fetch(url, { ...options, headers, credentials: 'same-origin' });
       const data = await res.json().catch(() => ({}));
-      if (res.status === 401 && token) {
-        setSessionToken(null);
+      if (res.status === 401 && url !== '/api/auth/login' && url !== '/api/auth/me') {
         setUser(null);
         clearWorkspaceState();
       }
@@ -154,50 +129,84 @@ export function StandaloneFinanceProvider({
       }
       return data as T;
     },
-    [sessionToken, clearWorkspaceState],
+    [clearWorkspaceState],
   );
 
-  const loadWorkspace = useCallback(
-    async (token: string) => {
-      setDataLoading(true);
-      try {
-        const ws = await apiRequest<WorkspaceResponse>('/api/workspace', { method: 'GET' }, token);
-        applyWorkspace(ws);
-      } finally {
-        setDataLoading(false);
+  const loadWorkspace = useCallback(async () => {
+    setDataLoading(true);
+    try {
+      const ws = await apiRequest<WorkspaceResponse>('/api/workspace', { method: 'GET' });
+      applyWorkspace(ws);
+    } finally {
+      setDataLoading(false);
+    }
+  }, [apiRequest, applyWorkspace]);
+
+  const refreshAuthStatus = useCallback(async () => {
+    try {
+      const res = await fetch('/api/auth/status', { credentials: 'same-origin' });
+      if (res.ok) {
+        const data = (await res.json()) as { hasAccounts: boolean };
+        setStandaloneHasAccounts(Boolean(data.hasAccounts));
+      } else {
+        setStandaloneHasAccounts(false);
       }
-    },
-    [apiRequest, applyWorkspace],
-  );
+
+      // Attempt to restore an active HttpOnly cookie session across page refreshes
+      const meRes = await fetch('/api/auth/me', { credentials: 'same-origin' });
+      if (meRes.ok) {
+        const meData = (await meRes.json()) as {
+          account?: { id: string; username: string; displayName: string; isAdmin?: boolean };
+        };
+        if (meData.account) {
+          setUser({
+            uid: meData.account.id,
+            displayName: meData.account.displayName,
+            email: `@${meData.account.username}`,
+            username: meData.account.username,
+            isAdmin: Boolean(meData.account.isAdmin),
+          });
+          setStandaloneHasAccounts(true);
+          await loadWorkspace();
+        }
+      }
+    } catch {
+      setStandaloneHasAccounts(false);
+    } finally {
+      setAuthReady(true);
+    }
+  }, [loadWorkspace]);
+
+  useEffect(() => {
+    void refreshAuthStatus();
+  }, [refreshAuthStatus]);
 
   const refreshWorkspace = useCallback(async () => {
-    if (!sessionToken) return;
-    const ws = await apiRequest<WorkspaceResponse>('/api/workspace', { method: 'GET' }, sessionToken);
+    const ws = await apiRequest<WorkspaceResponse>('/api/workspace', { method: 'GET' });
     applyWorkspace(ws);
-  }, [sessionToken, apiRequest, applyWorkspace]);
+  }, [apiRequest, applyWorkspace]);
 
   const getAuthHeaders = useCallback((): Record<string, string> => {
-    return sessionToken ? { Authorization: `Bearer ${sessionToken}` } : {};
-  }, [sessionToken]);
+    return {};
+  }, []);
 
   const loginWithPassword = useCallback(
     async (username: string, password: string) => {
       const res = await apiRequest<{
-        token: string;
-        account: { id: string; username: string; displayName: string };
+        account: { id: string; username: string; displayName: string; isAdmin?: boolean };
       }>('/api/auth/login', {
         method: 'POST',
         body: JSON.stringify({ username, password }),
       });
-      setSessionToken(res.token);
       setUser({
         uid: res.account.id,
         displayName: res.account.displayName,
         email: `@${res.account.username}`,
         username: res.account.username,
+        isAdmin: Boolean(res.account.isAdmin),
       });
       setStandaloneHasAccounts(true);
-      await loadWorkspace(res.token);
+      await loadWorkspace();
       showToast(`Aangemeld als ${res.account.displayName}`);
     },
     [apiRequest, loadWorkspace, showToast],
@@ -206,21 +215,20 @@ export function StandaloneFinanceProvider({
   const registerAccount = useCallback(
     async (username: string, displayName: string, password: string) => {
       const res = await apiRequest<{
-        token: string;
-        account: { id: string; username: string; displayName: string };
+        account: { id: string; username: string; displayName: string; isAdmin?: boolean };
       }>('/api/auth/register', {
         method: 'POST',
         body: JSON.stringify({ username, displayName, password }),
       });
-      setSessionToken(res.token);
       setUser({
         uid: res.account.id,
         displayName: res.account.displayName,
         email: `@${res.account.username}`,
         username: res.account.username,
+        isAdmin: Boolean(res.account.isAdmin),
       });
       setStandaloneHasAccounts(true);
-      await loadWorkspace(res.token);
+      await loadWorkspace();
       showToast(`Account "${res.account.displayName}" aangemaakt met eigen database`);
     },
     [apiRequest, loadWorkspace, showToast],
@@ -228,11 +236,10 @@ export function StandaloneFinanceProvider({
 
   const changePassword = useCallback(
     async (currentPassword: string, newPassword: string) => {
-      const res = await apiRequest<{ token: string; ok: boolean }>('/api/auth/change-password', {
+      await apiRequest<{ ok: boolean }>('/api/auth/change-password', {
         method: 'POST',
         body: JSON.stringify({ currentPassword, newPassword }),
       });
-      setSessionToken(res.token);
       showToast('Wachtwoord succesvol gewijzigd');
     },
     [apiRequest, showToast],
@@ -240,18 +247,15 @@ export function StandaloneFinanceProvider({
 
   const signOut = useCallback(async () => {
     try {
-      if (sessionToken) {
-        await apiRequest('/api/auth/logout', { method: 'POST' });
-      }
+      await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
     } catch {
       // Ignore network errors on sign out
     } finally {
-      setSessionToken(null);
       setUser(null);
       clearWorkspaceState();
       void refreshAuthStatus();
     }
-  }, [sessionToken, apiRequest, clearWorkspaceState, refreshAuthStatus]);
+  }, [clearWorkspaceState, refreshAuthStatus]);
 
   const signInWithGoogle = useCallback(async () => {
     throw new Error('Google-aanmelding is uitgeschakeld in standalone modus.');

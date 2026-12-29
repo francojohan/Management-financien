@@ -59,7 +59,8 @@ export type AppSection =
   | 'beleggen'
   | 'uitgaven'
   | 'autos'
-  | 'import';
+  | 'import'
+  | 'admin';
 
 export type WealthTimeframe = '6M' | '1J' | '3J' | '5J' | 'ALLES';
 

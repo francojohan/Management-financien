@@ -19,6 +19,8 @@ import {
   initializeAllDatabases,
   listAllAccounts,
   revokeSessions,
+  setAccountAdmin,
+  setAccountDisabled,
   updateAccountPassword,
 } from '../server/db.ts';
 import { getAppliedSchemaVersion, verifyDatabaseIntegrity } from '../server/migrations.ts';
@@ -33,6 +35,9 @@ Commando's:
   status                                  Volledige DB-, schema-, integriteits- en back-upstatus
   list-users                              Alle accounts tonen (incl. databasegrootte en schemaversie)
   create-user <gebruiker> <naam> <ww>     Nieuw account aanmaken (werkt ook als ALLOW_REGISTRATION=false)
+  set-admin <gebruiker> <true|false>      Beheerdersrol toekennen of intrekken
+  enable-user <gebruiker>                 Uitgeschakeld account weer activeren
+  disable-user <gebruiker>                Account uitschakelen en alle sessies intrekken
   reset-password <gebruiker> <nieuw-ww>   Wachtwoord resetten en oude sessies intrekken
   revoke-sessions [gebruiker]             Alle sessies intrekken (voor één gebruiker of iedereen)
   delete-user <gebruiker> --confirm       Maakt eerst een back-up van de account-DB en verwijdert daarna het account
@@ -116,7 +121,15 @@ function cmdListUsers(): void {
         db.close();
       }
     }
-    console.log(`  - ${acc.username} (${acc.displayName}) | id=${acc.id} | ${info} | aangemaakt=${acc.createdAt}`);
+    const flags = [
+      acc.isAdmin ? '[ADMIN]' : '',
+      acc.disabled ? '[DISABLED]' : '',
+    ]
+      .filter(Boolean)
+      .join(' ');
+    console.log(
+      `  - ${acc.username} (${acc.displayName})${flags ? ` ${flags}` : ''} | id=${acc.id} | ${info} | aangemaakt=${acc.createdAt}`,
+    );
   }
 }
 
@@ -224,6 +237,34 @@ async function main(): Promise<void> {
     case 'create-user':
       await cmdCreateUser(args);
       break;
+    case 'set-admin': {
+      const [rawUser, rawFlag] = args;
+      const userCheck = validateUsername(rawUser);
+      if (!userCheck.ok) throw new Error(userCheck.error);
+      if (rawFlag !== 'true' && rawFlag !== 'false') {
+        throw new Error('Gebruik: npm run admin -- set-admin <gebruiker> <true|false>');
+      }
+      const account = findAccountByUsername(userCheck.username);
+      if (!account) throw new Error(`Account "${userCheck.username}" niet gevonden.`);
+      const updated = setAccountAdmin(account.id, rawFlag === 'true');
+      console.log(
+        `[ADMIN] ${updated.username} is nu ${updated.isAdmin ? 'beheerder' : 'standaardgebruiker'}.`,
+      );
+      break;
+    }
+    case 'enable-user':
+    case 'disable-user': {
+      const userCheck = validateUsername(args[0]);
+      if (!userCheck.ok) throw new Error(userCheck.error);
+      const account = findAccountByUsername(userCheck.username);
+      if (!account) throw new Error(`Account "${userCheck.username}" niet gevonden.`);
+      const disabled = command === 'disable-user';
+      const updated = setAccountDisabled(account.id, disabled);
+      console.log(
+        `[ADMIN] Account "${updated.username}" is nu ${updated.disabled ? 'uitgeschakeld' : 'geactiveerd'}.`,
+      );
+      break;
+    }
     case 'reset-password':
       await cmdResetPassword(args);
       break;

@@ -29,6 +29,7 @@ export interface AppUser {
   displayName: string | null;
   email: string | null;
   username?: string;
+  isAdmin?: boolean;
 }
 
 export interface PersonInput {

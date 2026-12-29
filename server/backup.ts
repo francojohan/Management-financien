@@ -351,12 +351,18 @@ export function restoreEnvironmentBackup(
 export function listBackups(dataRootOverride?: string): Array<{
   name: string;
   dir: string;
+  totalSizeBytes: number;
   manifest: BackupManifest;
 }> {
   const paths = getBackupPaths(dataRootOverride);
   if (!fs.existsSync(paths.backupsDir)) return [];
 
-  const entries: Array<{ name: string; dir: string; manifest: BackupManifest }> = [];
+  const entries: Array<{
+    name: string;
+    dir: string;
+    totalSizeBytes: number;
+    manifest: BackupManifest;
+  }> = [];
   for (const name of fs.readdirSync(paths.backupsDir)) {
     if (name === 'account-snapshots' || name === 'pre-migration') continue;
     const dir = path.join(paths.backupsDir, name);
@@ -364,13 +370,53 @@ export function listBackups(dataRootOverride?: string): Array<{
     if (!fs.existsSync(manifestPath)) continue;
     try {
       const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as BackupManifest;
-      entries.push({ name, dir, manifest });
+      const totalSizeBytes = Array.isArray(manifest.files)
+        ? manifest.files.reduce((sum, f) => sum + (Number(f.sizeBytes) || 0), 0)
+        : 0;
+      entries.push({ name, dir, totalSizeBytes, manifest });
     } catch {
       // Skip malformed backup directories
     }
   }
 
   return entries.sort((a, b) => b.manifest.createdAt.localeCompare(a.manifest.createdAt));
+}
+
+export function deleteBackupDirectory(
+  backupName: string,
+  dataRootOverride?: string,
+): boolean {
+  const paths = getBackupPaths(dataRootOverride);
+  if (!backupName || backupName.includes('/') || backupName.includes('\\') || backupName.includes('..')) {
+    throw new Error('Ongeldige back-upnaam.');
+  }
+  const resolved = path.resolve(paths.backupsDir, backupName);
+  if (!resolved.startsWith(paths.backupsDir + path.sep)) {
+    throw new Error('Onveilig back-uppad.');
+  }
+  if (!fs.existsSync(resolved) || !fs.existsSync(path.join(resolved, 'manifest.json'))) {
+    return false;
+  }
+  fs.rmSync(resolved, { recursive: true, force: true });
+  return true;
+}
+
+export function getDirectorySizeBytes(dirPath: string): number {
+  if (!fs.existsSync(dirPath)) return 0;
+  let total = 0;
+  for (const entry of fs.readdirSync(dirPath, { withFileTypes: true })) {
+    const full = path.join(dirPath, entry.name);
+    if (entry.isDirectory()) {
+      total += getDirectorySizeBytes(full);
+    } else if (entry.isFile()) {
+      try {
+        total += fs.statSync(full).size;
+      } catch {
+        // Ignore transient WAL/SHM files
+      }
+    }
+  }
+  return total;
 }
 
 function pruneOldBackups(backupsDir: string, keepCount: number): void {
