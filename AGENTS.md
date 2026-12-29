@@ -4,6 +4,17 @@ This repository (**VermogenBeheer**) stores sensitive personal financial data ac
 
 ## Core Philosophy
 
+### 0. Dual-Mode Architecture (Always Keep Both Working)
+This repository intentionally supports **two environments side by side**:
+- **Google AI Studio / Firebase (Sandbox & Testing):** Used to test, iterate, and experiment with changes safely.
+- **Docker / Standalone SQLite (Production):** Used on the NAS to host real household financial data offline/privately.
+
+Rules:
+- **Never** remove `firebase`, `firebase-applet-config.json`, `firebase-blueprint.json`, `firestore.rules`, `FirebaseFinanceProvider.tsx`, or `@firebase/eslint-plugin-security-rules`.
+- Keep `npm run dev` and `npm run build` working with Firebase intact; standalone-only stripping applies **only** when `VITE_STANDALONE_ONLY=true` (`npm run build:standalone` and `Dockerfile`).
+- Keep `AI_REQUIRE_AUTH` environment-driven: `true` in Docker production (`Dockerfile` / `docker-compose.yml`), unset/optional in AI Studio so Firebase snapshot mode continues to work.
+- Any new data field, collection, or validation rule must be kept in sync across **both** SQLite (`server/migrations.ts`, `server.ts`) and Firebase (`firestore.rules`, `FirebaseFinanceProvider.tsx`, `src/types/finance.ts`).
+
 ### 1. Prove It Works Before Building or Deploying
 No Docker image may be built, pushed, or deployed until the system verifies itself automatically. The CI pipeline (`.github/workflows/docker-publish.yml`) enforces three mandatory gates before publishing:
 1. **Static & build verification:** `npm run lint` (`tsc --noEmit`) and `npm run build:standalone`.

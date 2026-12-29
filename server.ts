@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import type { DatabaseSync } from 'node:sqlite';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import {
   checkLoginRateLimit,
@@ -901,11 +902,7 @@ function readFullWorkspace(accountId: string) {
   });
 }
 
-function deleteWorkspaceItem(
-  db: { prepare: (sql: string) => { run: (...args: unknown[]) => unknown } },
-  col: string,
-  id: string,
-): void {
+function deleteWorkspaceItem(db: DatabaseSync, col: string, id: string): void {
   switch (col) {
     case 'persons':
       db.prepare("UPDATE income_sources SET person_id = '' WHERE person_id = ?").run(id);

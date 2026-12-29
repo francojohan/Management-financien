@@ -424,6 +424,56 @@ export function deleteSession(tokenHash: string): void {
   });
 }
 
+export function listAllAccounts(): PublicAccount[] {
+  return withAccountsDb((db) => {
+    const rows = db
+      .prepare('SELECT id, username, display_name, created_at FROM accounts ORDER BY created_at ASC')
+      .all() as Array<{
+      id: string;
+      username: string;
+      display_name: string;
+      created_at: string;
+    }>;
+    return rows.map((r) => ({
+      id: r.id,
+      username: r.username,
+      displayName: r.display_name,
+      createdAt: r.created_at,
+    }));
+  });
+}
+
+export function revokeSessions(accountId?: string): number {
+  return withAccountsDb((db) => {
+    if (accountId) {
+      const res = db.prepare('DELETE FROM sessions WHERE account_id = ?').run(accountId);
+      return Number(res.changes || 0);
+    }
+    const res = db.prepare('DELETE FROM sessions').run();
+    return Number(res.changes || 0);
+  });
+}
+
+export function deleteAccountRecord(accountId: string): void {
+  if (!UUID_REGEX.test(accountId)) {
+    throw new Error('Ongeldig account-ID.');
+  }
+  withAccountsDb((db) => {
+    db.prepare('DELETE FROM sessions WHERE account_id = ?').run(accountId);
+    db.prepare('DELETE FROM accounts WHERE id = ?').run(accountId);
+  });
+  const paths = getDataPaths();
+  const dbPath = path.resolve(paths.accountsDir, `${accountId}.db`);
+  if (dbPath.startsWith(paths.accountsDir + path.sep)) {
+    for (const suffix of ['', '-wal', '-shm']) {
+      const target = `${dbPath}${suffix}`;
+      if (fs.existsSync(target)) {
+        fs.unlinkSync(target);
+      }
+    }
+  }
+}
+
 export function getDataDirectoryInfo(): { dataRoot: string; accountsDir: string } {
   const paths = getDataPaths();
   return { dataRoot: paths.dataRoot, accountsDir: paths.accountsDir };

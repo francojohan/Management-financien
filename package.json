@@ -14,6 +14,7 @@
     "migrate": "node scripts/migrate.ts",
     "backup": "node scripts/backup.ts",
     "restore": "node scripts/restore.ts",
+    "admin": "node scripts/admin.ts",
     "self-check": "node scripts/self-check.ts"
   },
   "dependencies": {

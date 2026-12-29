@@ -76,6 +76,26 @@ Dit gebruikt SQLite `VACUUM INTO` (veilig onder WAL-modus) en controleert automa
    docker compose up -d
    ```
 
+### Beheer & noodherstel via CLI (zonder webinterface)
+Als de webinterface onbereikbaar is of u uw wachtwoord vergeten bent, kunt u alles beheren via de ingebouwde beheer-CLI:
+```bash
+# Systeem-, schema- en integriteitsstatus bekijken
+docker exec vermogenbeheer npm run admin -- status
+
+# Accounts bekijken of een nieuw account aanmaken (werkt ook bij ALLOW_REGISTRATION=false)
+docker exec vermogenbeheer npm run admin -- list-users
+docker exec vermogenbeheer npm run admin -- create-user jan "Jan" "SterkWachtwoord!2026"
+
+# Wachtwoord resetten of sessies intrekken
+docker exec vermogenbeheer npm run admin -- reset-password johan "NieuwSterkWachtwoord!2026"
+docker exec vermogenbeheer npm run admin -- revoke-sessions
+
+# Back-up controleren of WAL-bestanden veilig flushen
+docker exec vermogenbeheer npm run admin -- list-backups
+docker exec vermogenbeheer npm run admin -- verify-backup <back-up-mapnaam>
+docker exec vermogenbeheer npm run admin -- checkpoint
+```
+
 ### Beveiligingstips voor productie
 - Zet `ALLOW_REGISTRATION=false` in `docker-compose.yml` zodra alle gewenste gezinsaccounts zijn aangemaakt.
 - `AI_REQUIRE_AUTH=true` staat standaard aan in Docker zodat alleen aangemelde gebruikers de AI-sleutel of Ollama-server kunnen gebruiken.
